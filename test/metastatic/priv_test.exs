@@ -83,6 +83,27 @@ defmodule Metastatic.PrivTest do
     test "returns nil for an unknown executable" do
       assert Priv.find_executable("metastatic-definitely-not-installed") == nil
     end
+
+    test "honours configured :executable_fallback_dirs" do
+      previous_path = System.get_env("PATH")
+      previous_fallbacks = Application.get_env(:metastatic, :executable_fallback_dirs)
+
+      try do
+        System.put_env("PATH", "/nonexistent")
+        Application.put_env(:metastatic, :executable_fallback_dirs, [])
+        assert Priv.find_executable("sh") == nil
+      after
+        case previous_path do
+          nil -> System.delete_env("PATH")
+          value -> System.put_env("PATH", value)
+        end
+
+        case previous_fallbacks do
+          nil -> Application.delete_env(:metastatic, :executable_fallback_dirs)
+          dirs -> Application.put_env(:metastatic, :executable_fallback_dirs, dirs)
+        end
+      end
+    end
   end
 
   describe "subprocess_env/0" do

@@ -75,12 +75,15 @@ defmodule Metastatic.Adapters.JavaTest do
 
     test "reports a missing JDK instead of raising" do
       previous = Map.take(System.get_env(), ["PATH", "JAVA_HOME", "HOME"])
+      previous_fallbacks = Application.get_env(:metastatic, :executable_fallback_dirs)
 
       System.put_env(%{
         "PATH" => "/nonexistent",
         "JAVA_HOME" => "/nonexistent",
         "HOME" => "/nonexistent"
       })
+
+      Application.put_env(:metastatic, :executable_fallback_dirs, [])
 
       try do
         assert {:error, reason} = Subprocess.parse("class A {}")
@@ -91,6 +94,11 @@ defmodule Metastatic.Adapters.JavaTest do
             nil -> System.delete_env(key)
             value -> System.put_env(key, value)
           end
+        end
+
+        case previous_fallbacks do
+          nil -> Application.delete_env(:metastatic, :executable_fallback_dirs)
+          dirs -> Application.put_env(:metastatic, :executable_fallback_dirs, dirs)
         end
       end
     end

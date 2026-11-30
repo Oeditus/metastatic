@@ -12,7 +12,9 @@ defmodule Metastatic.Adapters.Java.SubprocessTest do
 
     File.mkdir_p!(directory)
     previous = Map.take(System.get_env(), ["PATH", "JAVA_HOME", "HOME"])
+    previous_fallbacks = Application.get_env(:metastatic, :executable_fallback_dirs)
     System.put_env(%{"PATH" => directory, "JAVA_HOME" => directory, "HOME" => directory})
+    Application.put_env(:metastatic, :executable_fallback_dirs, [])
 
     on_exit(fn ->
       for key <- ["PATH", "JAVA_HOME", "HOME"] do
@@ -20,6 +22,11 @@ defmodule Metastatic.Adapters.Java.SubprocessTest do
           nil -> System.delete_env(key)
           value -> System.put_env(key, value)
         end
+      end
+
+      case previous_fallbacks do
+        nil -> Application.delete_env(:metastatic, :executable_fallback_dirs)
+        dirs -> Application.put_env(:metastatic, :executable_fallback_dirs, dirs)
       end
 
       File.rm_rf!(directory)

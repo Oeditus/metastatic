@@ -54,7 +54,11 @@ defmodule Metastatic.Priv do
 
   @doc """
   Finds an executable by name, checking `System.find_executable/1` as well as
-  standard `mise` shim and user-local binary directories.
+  standard `mise` shim, user-local, and system binary directories.
+
+  The fallback directories searched when `System.find_executable/1` returns
+  `nil` can be overridden via `config :metastatic, :executable_fallback_dirs`
+  (for example, `[]` to restrict lookup strictly to `PATH`).
   """
   @spec find_executable(String.t()) :: String.t() | nil
   def find_executable(name) when is_binary(name) do
@@ -63,15 +67,26 @@ defmodule Metastatic.Priv do
         path
 
       nil ->
-        home = System.user_home() || ""
+        fallback_bin_dirs()
+        |> Enum.map(&Path.join(&1, name))
+        |> Enum.find(&(File.exists?(&1) and not File.dir?(&1)))
+    end
+  end
+
+  defp fallback_bin_dirs do
+    case Application.get_env(:metastatic, :executable_fallback_dirs) do
+      dirs when is_list(dirs) ->
+        dirs
+
+      _ ->
+        home = System.get_env("HOME") || System.user_home() || ""
 
         [
-          Path.join([home, ".local", "share", "mise", "shims", name]),
-          Path.join([home, ".local", "bin", name]),
-          Path.join(["/usr", "local", "bin", name]),
-          Path.join(["/usr", "bin", name])
+          Path.join([home, ".local", "share", "mise", "shims"]),
+          Path.join([home, ".local", "bin"]),
+          Path.join(["/usr", "local", "bin"]),
+          Path.join(["/usr", "bin"])
         ]
-        |> Enum.find(&(File.exists?(&1) and not File.dir?(&1)))
     end
   end
 
