@@ -711,17 +711,8 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
             {:ok, ["#{name}:"] ++ body_lines}
           end
 
-        :static_cast when is_list(native) ->
-          case native do
-            [type_node, expr_node] ->
-              with {:ok, type_src} <- render_inline(type_node, level),
-                   {:ok, expr_src} <- render_inline(expr_node, level) do
-                {:ok, "static_cast<#{type_src}>(#{expr_src})"}
-              end
-
-            _ ->
-              {:ok, "/* unsupported static_cast */"}
-          end
+        :cast when is_list(native) ->
+          render_cast(Keyword.get(meta, :cast_type, :cast), native, level)
 
         :static_assert ->
           render_text_node(native, suffix: ";")
@@ -1082,6 +1073,34 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
   defp cpp_binary_operator(_category, :bsl), do: "<<"
   defp cpp_binary_operator(_category, :bsr), do: ">>"
   defp cpp_binary_operator(_category, operator), do: to_string(operator)
+
+  defp render_cast(:cast, [type_node, expr_node], level) do
+    with {:ok, type_src} <- render_inline(type_node, level),
+         {:ok, expr_src} <- render_inline(expr_node, level) do
+      {:ok, "(#{type_src})#{expr_src}"}
+    end
+  end
+
+  defp render_cast(:functional_cast, [type_node, expr_node], level) do
+    with {:ok, type_src} <- render_inline(type_node, level),
+         {:ok, expr_src} <- render_inline(expr_node, level) do
+      {:ok, "#{type_src}(#{expr_src})"}
+    end
+  end
+
+  defp render_cast(named_cast, [type_node, expr_node], level) do
+    keyword = named_cast |> Atom.to_string()
+
+    with {:ok, type_src} <- render_inline(type_node, level),
+         {:ok, expr_src} <- render_inline(expr_node, level) do
+      {:ok, "#{keyword}<#{type_src}>(#{expr_src})"}
+    end
+  end
+
+  defp render_cast(_, [single], level), do: render_inline(single, level)
+
+  defp render_cast(_, children, level) when is_list(children),
+    do: render_inline_list(children, level)
 
   defp render_text_node(native, opts \\ [])
 

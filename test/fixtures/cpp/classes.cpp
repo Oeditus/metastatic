@@ -14,6 +14,13 @@ public:
     double distance() {
         return x * x + y * y;
     }
+protected:
+    int k;
+public:
+    int get_k() const { return k; }
+
+private:
+    int z;
 };
 
 struct Rectangle {

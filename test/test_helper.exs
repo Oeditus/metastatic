@@ -18,5 +18,6 @@ excluded =
   []
   |> maybe_exclude.(:haskell, not toolchain_present?.(["stack", "ghc"]))
   |> maybe_exclude.(:agda, not toolchain_present?.(["agda"]))
+  |> maybe_exclude.(:cpp, not Metastatic.Adapters.Cpp.Subprocess.available?())
 
 ExUnit.start(exclude: excluded)

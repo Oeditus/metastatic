@@ -34,7 +34,21 @@ defmodule Metastatic.Adapters.Cpp.Subprocess do
   def selftest, do: run("selftest", "", ".txt")
 
   @spec available?() :: boolean()
-  def available?, do: prebuilt() != nil or (make_executable() != nil and sources_present?())
+  def available?, do: prebuilt() != nil or buildable?()
+
+  defp buildable? do
+    make_executable() != nil and sources_present?() and clang_headers?()
+  end
+
+  defp clang_headers? do
+    match?(
+      {_, 0},
+      System.cmd("sh", [
+        "-c",
+        "echo '#include <clang-c/Index.h>' | ${CXX:-c++} -fsyntax-only -x c++ - 2>/dev/null"
+      ])
+    )
+  end
 
   defp run(mode, input, extension) do
     with {:ok, executable} <- executable(),

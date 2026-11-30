@@ -11,8 +11,8 @@ defmodule Metastatic.Adapters.CppFixtureTest do
 
   @moduletag :cpp
 
-  alias Metastatic.AST
   alias Metastatic.Adapters.Cpp
+  alias Metastatic.AST
 
   @fixtures_dir Path.expand("../../fixtures/cpp", __DIR__)
   @fixtures Path.wildcard(Path.join(@fixtures_dir, "*.cpp"))
