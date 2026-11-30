@@ -28,6 +28,7 @@ defmodule Metastatic.LanguagesTest do
       # source languages (not NL prose adapters).
       expected = [
         :agda,
+        :cpp,
         :cure,
         :elixir,
         :erlang,
