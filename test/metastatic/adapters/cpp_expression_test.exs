@@ -10,8 +10,8 @@ defmodule Metastatic.Adapters.CppExpressionTest do
 
   @moduletag :cpp
 
-  alias Metastatic.Builder
   alias Metastatic.Adapters.Cpp
+  alias Metastatic.Builder
 
   setup_all do
     unless Cpp.available?() do

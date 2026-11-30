@@ -825,7 +825,9 @@ defmodule Metastatic.Adapters.Cpp.ToMeta do
     with {:ok, children} <- transform_children(node) do
       cast_type = kind |> String.replace("Expr", "") |> Macro.underscore() |> String.to_atom()
 
-      {:ok, {:language_specific, [language: :cpp, hint: cast_type] ++ location(node), children}}
+      {:ok,
+       {:language_specific, [language: :cpp, hint: :cast, cast_type: cast_type] ++ location(node),
+        children}}
     end
   end
 
