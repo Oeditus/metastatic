@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Rust AST bridge for Metastatic: parses Rust source into JSON (M1) and prints it back."
-license = "GPL-3.0"
+license = "MIT"
 
 [[bin]]
 name = "metastatic-rust-parser"

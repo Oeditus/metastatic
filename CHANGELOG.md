@@ -1,4 +1,11 @@
-## Unreleased
+## v0.46.0
+
+### Changed
+
+- Relicensed the project from the GPL-3.0 / CC-BY-SA-4.0 dual license to the
+  MIT License (`LICENSE`, `mix.exs`, `priv/parsers/rust/Cargo.toml`).
+
+## v0.39.0 – v0.45.0
 
 ### Added — Go adapter
 
