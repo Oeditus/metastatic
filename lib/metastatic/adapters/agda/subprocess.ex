@@ -76,8 +76,11 @@ defmodule Metastatic.Adapters.Agda.Subprocess do
                       env: Priv.subprocess_env(),
                       stderr_to_stdout: true
                     ) do
-                 {_, 0} -> :ok
-                 {error_output, _} -> {:error, "Failed to compile Agda parser: #{inspect(error_output)}"}
+                 {_, 0} ->
+                   :ok
+
+                 {error_output, _} ->
+                   {:error, "Failed to compile Agda parser: #{inspect(error_output)}"}
                end
              end
            ) do
