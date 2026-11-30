@@ -93,7 +93,7 @@ defmodule Metastatic.MixProject do
   defp description do
     """
     Cross-language code meta-model library using unified MetaAST representation.
-    Parse, transform, and translate code across Python, Elixir, Ruby, Erlang,
+    Parse, transform, and translate code across C++, Python, Elixir, Ruby, Erlang,
     Haskell, and more via a shared three-tuple AST format.
     """
   end
@@ -255,6 +255,10 @@ defmodule Metastatic.MixProject do
         Metastatic.Adapters.Agda.Subprocess,
         Metastatic.Adapters.Agda.ToMeta,
         Metastatic.Adapters.Agda.Unparser,
+        Metastatic.Adapters.Cpp,
+        Metastatic.Adapters.Cpp.FromMeta,
+        Metastatic.Adapters.Cpp.Subprocess,
+        Metastatic.Adapters.Cpp.ToMeta,
         Metastatic.Adapters.Cure,
         Metastatic.Adapters.Cure.FromMeta,
         Metastatic.Adapters.Cure.Subprocess,

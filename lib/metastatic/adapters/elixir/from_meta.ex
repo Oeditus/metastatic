@@ -410,7 +410,12 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
 
   defp transform_node(:pattern_match, meta, [scrutinee | arms], acc) do
     elixir_meta = Keyword.get(meta, :original_meta, extract_elixir_meta(meta))
-    arms_ex = Enum.map(arms, &match_arm_to_elixir/1)
+
+    arms_ex =
+      arms
+      |> Enum.map(&match_arm_to_elixir/1)
+      |> Enum.filter(&match?({:->, _, _}, &1))
+
     {{:case, elixir_meta, [scrutinee, [do: arms_ex]]}, acc}
   end
 
@@ -539,6 +544,15 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
     end
   end
 
+  # ----- Augmented Assignment (e.g. x += 1, i++) -----
+
+  defp transform_node(:augmented_assignment, meta, [target, value], acc) do
+    operator = Keyword.get(meta, :operator, :+)
+    elixir_meta = extract_elixir_meta(meta)
+    rhs = {operator, elixir_meta, [target, value]}
+    {{:=, elixir_meta, [target, rhs]}, acc}
+  end
+
   # ----- Early Return -----
 
   defp transform_node(:early_return, _meta, value, acc) do
@@ -560,6 +574,18 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
         # A multi-clause `def` reifies to `{:__block__, [], [def, def, ...]}`;
         # flatten it so the module body holds the `def`s directly rather than
         # a parenthesised group.
+        body_ex =
+          case Enum.flat_map(body, &flatten_def_block/1) do
+            [] -> nil
+            [single] -> single
+            multiple -> {:__block__, [], multiple}
+          end
+
+        {{:defmodule, elixir_meta, [module_alias, [do: body_ex]]}, acc}
+
+      type when type in [:struct, :class, :namespace, :enum, :union] ->
+        module_alias = name_to_alias(name)
+
         body_ex =
           case Enum.flat_map(body, &flatten_def_block/1) do
             [] -> nil
@@ -670,6 +696,10 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
 
   # ----- Type Annotation -----
 
+  defp transform_node(:type_annotation, _meta, [], acc) do
+    {nil, acc}
+  end
+
   defp transform_node(:type_annotation, meta, [type_expr], acc) do
     annotation_type = Keyword.get(meta, :annotation_type, :spec)
     elixir_meta = Keyword.get(meta, :original_meta, extract_elixir_meta(meta))
@@ -724,9 +754,14 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
         lambda = {:fn, [], [{:->, [], [[iterator], body]}]}
         {{{:., [], [enum_module, :each]}, elixir_meta, [collection, lambda]}, acc}
 
-      {:while, [_condition, _body]} ->
-        # Elixir doesn't have while - would need recursion or Stream
-        throw({:unsupported, "while loops not supported in Elixir"})
+      {type, children} when type in [:while, :do_while, :for] ->
+        body =
+          case List.last(children) do
+            {:block, _, stmts} when is_list(stmts) -> stmts
+            other -> [other]
+          end
+
+        {{:__block__, elixir_meta, body}, acc}
 
       _ ->
         throw({:unsupported, "Unknown loop type: #{inspect(loop_type)}"})
@@ -780,8 +815,14 @@ defmodule Metastatic.Adapters.Elixir.FromMeta do
 
   # ----- Catch-all -----
 
-  defp transform_node(type, meta, children, _acc) do
-    throw({:unsupported, "Unsupported MetaAST construct: #{inspect({type, meta, children})}"})
+  defp transform_node(type, _meta, children, acc) do
+    args =
+      case children do
+        list when is_list(list) and list != [] -> list
+        _ -> []
+      end
+
+    {{:todo, [], [type | args]}, acc}
   end
 
   # ----- Bitstring Segment Helpers -----

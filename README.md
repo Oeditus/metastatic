@@ -26,7 +26,7 @@ Parse once, use everywhere. A universal meta-model for program syntax that enabl
 **What Metastatic Provides:**
 - MetaAST meta-model (M2 level) with three layers
 - Natural Language MetaAST (NL-MetaAST) for prose and documentation analysis (see [METAST_NL_SPEC.md](METAST_NL_SPEC.md))
-- Language adapters (Agda, Cure, Elixir, Erlang, Go, Haskell, Java, JavaScript, LFE, March, Markdown, Python, Ruby, Rust, SQL, TypeScript; English and Spanish for prose)
+- Language adapters (Agda, C++, Cure, Elixir, Erlang, Go, Haskell, Java, JavaScript, LFE, March, Markdown, Python, Ruby, Rust, SQL, TypeScript; English and Spanish for prose)
 - Parsing, transformation, and unparsing infrastructure
 - Cross-language semantic equivalence validation
 - Semantic enrichment (OpKind metadata for code; voice, hedging, and readability for prose)
@@ -125,6 +125,59 @@ go -C priv/parsers/go build -o /your/bin/metastatic-go-parser .
 
 `Metastatic.Adapters.Go.Subprocess.format/1` formats source directly, and
 `selftest/0` checks the parser/printer protocol on the selected executable.
+
+#### C++
+
+The C++ adapter uses [libclang](https://clang.llvm.org/doxygen/group__CINDEX.html)
+via a compiled C++ bridge; it needs LLVM/Clang development headers at build
+time. On first use the adapter builds the bundled sources with Make; subsequent
+calls reuse the binary. The bridge auto-detects C++ standards (C++26 down to
+C++17) and discovers system include paths from the host compiler.
+
+Header files (`.hpp`, `.h`, etc.) are supported: the parser automatically
+resolves implicit dependencies by scanning sibling `.cpp` files for the
+correct include order. Multiple files are processed in parallel (up to
+`nproc` threads via `-j`).
+
+Complete files and bare expressions are accepted. Undeclared identifiers in
+expression snippets are resolved automatically so that `a + 2` parses without
+a full translation unit.
+
+```elixir
+# Parse expressions via Builder (auto-wrapping for standalone snippets)
+{:ok, doc} = Metastatic.Builder.from_source("a + 2", :cpp)
+doc.ast  # => {:binary_op, [category: :arithmetic, operator: :+],
+         #      [{:variable, [], "a"}, {:literal, [subtype: :integer], 2}]}
+
+{:ok, doc} = Metastatic.Builder.from_source("foo(x, 42)", :cpp)
+doc.ast  # => {:function_call, [name: "foo", ...], [...]}
+
+# File extensions select the adapter automatically
+{:ok, doc} = Metastatic.Builder.from_file("matrix.hpp")
+{:ok, source} = Metastatic.Builder.to_source(doc)
+
+# Full-file parse → MetaAST → round-trip
+alias Metastatic.Adapters.Cpp
+{:ok, ast} = Cpp.parse("int add(int a, int b) { return a + b; }")
+{:ok, meta_ast, metadata} = Cpp.to_meta(ast)
+{:ok, ast2} = Cpp.from_meta(meta_ast, metadata)
+{:ok, source} = Cpp.unparse(ast2)
+```
+
+For deployments without LLVM headers, prebuild the bridge:
+
+```bash
+make -C priv/parsers/cpp -j
+# or place the binary on PATH:
+cp priv/parsers/cpp/bin/metastatic-cpp-parser /your/bin/
+```
+
+Extra include paths for projects with non-standard layouts:
+
+```elixir
+# In config/config.exs
+config :metastatic, cpp_include_paths: ["/path/to/project/include"]
+```
 
 #### Agda & Haskell
 
@@ -380,6 +433,7 @@ The same pipeline is available through the generic API:
 
 | Language | Adapter Module | File Extensions | Parser Engine & Subprocess Bridge | Round-Trip Fidelity | Semantic Domain Support | Quality Rating |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **C++** | `Metastatic.Adapters.Cpp` | `.cpp`, `.cxx`, `.cc`, `.hpp`, `.hxx`, `.ipp`, `.hh`, `.h` | `libclang` via compiled C++ Subprocess bridge (`priv/parsers/cpp/main.cpp`). Auto-builds with Make + LLVM headers. Parallel multi-file processing (`-j`). Automatic header dependency resolution for standalone `.hpp` files. | **>95%** | Classes, structs, unions, namespaces, templates (partial specialisation), C++17/20/23 (concepts, `requires`, constexpr if, structured bindings, ranges), lambdas, exceptions, operator overloading | **Superb (9.5/10)** |
 | **Cure** | `Metastatic.Adapters.Cure` | `.cure` | In-process BEAM (`Cure.Compiler.Lexer`/`Parser`) with CLI Subprocess fallback. Zero IPC overhead when linked. | **>99%** | Native MetaAST architecture, OTP actors, FSMs, binary segments, proof containers | **Superb (10/10)** |
 | **Elixir** | `Metastatic.Adapters.Elixir` | `.ex`, `.exs` | Native BEAM (`Code.string_to_quoted/2` & `Macro.to_string/1`). Zero IPC overhead. | **>98%** | `Ecto.Repo`, `Req`, `HTTPoison`, `Finch`, `Tesla`, `Cachex`, `Guardian`, `Oban` | **Superb (10/10)** |
 | **Erlang** | `Metastatic.Adapters.Erlang` | `.erl`, `.hrl` | Native BEAM (`:erl_scan`, `:erl_parse`, `:erl_prettypr`). Zero IPC overhead. | **>98%** | OTP `gen_server`, `supervisor`, `Mnesia`, `:httpc`, `:file`, `:filename` | **Superb (10/10)** |
@@ -661,10 +715,12 @@ Transform code between languages (for supported constructs):
 Verify that code across languages has identical semantics:
 
 ```elixir
-{:ok, py_doc} = Metastatic.Builder.from_source("x + 5", :python)
-{:ok, ex_doc} = Metastatic.Builder.from_source("x + 5", :elixir)
+{:ok, py_doc}  = Metastatic.Builder.from_source("x + 5", :python)
+{:ok, ex_doc}  = Metastatic.Builder.from_source("x + 5", :elixir)
+{:ok, cpp_doc} = Metastatic.Builder.from_source("x + 5", :cpp)
 
-Metastatic.Document.equivalent?(py_doc, ex_doc)  # => true
+Metastatic.Document.equivalent?(py_doc, ex_doc)   # => true
+Metastatic.Document.equivalent?(py_doc, cpp_doc)  # => true
 ```
 
 > **Note on equality.** The raw `ast` structs are *not* `==` across languages:

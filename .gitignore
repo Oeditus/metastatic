@@ -41,6 +41,7 @@ metastatic-*.tar
 /priv/parsers/march/_build/
 /priv/parsers/sql/target/
 /priv/parsers/gleam/target/
+/priv/parsers/cpp/bin/
 
 # Haskell parser artifacts
 *.hi
