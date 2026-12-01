@@ -964,8 +964,6 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
   # A distilled family field is `%{productions: [...], fields: [...]}`.
   defp field_names_of(%{fields: fields}) when is_list(fields), do: fields
-  # A distilled family field is `%{productions: [...], fields: [...]}`.
-  defp field_names_of(%{fields: fields}) when is_list(fields), do: fields
   defp field_names_of(_), do: []
 
   # The declared cardinality (`:required` / `:optional` / `:repeated` /
