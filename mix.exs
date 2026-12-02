@@ -2,7 +2,7 @@ defmodule Metastatic.MixProject do
   use Mix.Project
 
   @app :metastatic
-  @version "0.47.0"
+  @version "0.47.1"
   @source_url "https://github.com/Oeditus/metastatic"
 
   def project do
@@ -105,6 +105,8 @@ defmodule Metastatic.MixProject do
         lib
         priv/parsers/agda/Makefile
         priv/parsers/agda/Parser.hs
+        priv/parsers/cpp/Makefile
+        priv/parsers/cpp/main.cpp
         priv/parsers/english/parser.js
         priv/parsers/go/go.mod
         priv/parsers/go/*.go

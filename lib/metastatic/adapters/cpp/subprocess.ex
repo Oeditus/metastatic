@@ -101,6 +101,10 @@ defmodule Metastatic.Adapters.Cpp.Subprocess do
       not sources_present?() ->
         {:error, "C++ parser sources are missing from #{source_dir()}; reinstall Metastatic"}
 
+      not clang_headers?() ->
+        {:error,
+         "C++ parser unavailable: install LLVM/Clang dev headers (clang-c/Index.h), or put #{@binary} on PATH"}
+
       true ->
         do_build(make_executable(), source_dir())
     end
