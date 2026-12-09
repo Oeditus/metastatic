@@ -735,4 +735,202 @@ defmodule Metastatic.Adapters.CureTest do
       assert FromMeta.to_source(computed) =~ "Red --Timer--> Green"
     end
   end
+
+  describe "Cure v0.37–v0.40 modern syntax rendering (FromMeta)" do
+    test "const and local const definitions" do
+      pub =
+        {:function_def,
+         [name: "max_size", const: true, return_type: {:variable, [], "Int"}, params: []],
+         [{:literal, [subtype: :integer], 100}]}
+
+      priv =
+        {:function_def, [name: "secret", const: true, visibility: :private, params: []],
+         [{:literal, [subtype: :integer], 42}]}
+
+      assert FromMeta.to_source(pub) == "const max_size : Int = 100"
+      assert FromMeta.to_source(priv) == "local const secret = 42"
+    end
+
+    test "termination_by and decreasing_by well-founded recursion clauses" do
+      ast =
+        {:function_def,
+         [
+           name: "countdown",
+           params: [{:param, [type: {:variable, [], "Nat"}], "n"}],
+           return_type: {:variable, [], "Nat"},
+           termination_by: {:variable, [], "n"},
+           decreasing_by: {:solver_command, [solver: :omega], []}
+         ], [{:variable, [], "n"}]}
+
+      assert FromMeta.to_source(ast) ==
+               "fn countdown(n: Nat) -> Nat = n\ntermination_by n\ndecreasing_by by omega"
+    end
+
+    test "conv lhs/rhs targeted rewriting and obtain proof destructuring" do
+      conv_lhs =
+        {:rewrite_command, [direction: :forward, target: {:conv, :lhs}], [{:variable, [], "h"}]}
+
+      conv_rhs_all =
+        {:rewrite_command, [direction: :backwards, target: {:conv, :rhs, :all}],
+         [{:variable, [], "h"}]}
+
+      obtain =
+        {:assignment, [let: true, have: true, obtain: true],
+         [
+           {:function_call, [name: "Pair"], [{:variable, [], "x"}, {:variable, [], "y"}]},
+           {:variable, [], "p"}
+         ]}
+
+      assert FromMeta.to_source(conv_lhs) == "conv lhs => rewrite using h"
+      assert FromMeta.to_source(conv_rhs_all) == "conv rhs => rewrite backwards using h all"
+      assert FromMeta.to_source(obtain) == "obtain Pair(x, y) = p"
+    end
+
+    test "induction with generalizing clause" do
+      ast =
+        {:induction, [generalizing: ["acc", "y"]],
+         [
+           {:variable, [], "n"},
+           {:induction_case, [], [{:variable, [], "Z"}, {:variable, [], "refl"}]}
+         ]}
+
+      assert FromMeta.to_source(ast) ==
+               "induction n generalizing [acc, y]\n  case Z =>\n    refl"
+    end
+
+    test "fenced and line doc_comment nodes" do
+      fenced = {:doc_comment, [fenced: true], "Line 1\nLine 2"}
+      line = {:doc_comment, [fenced: false], "Line 1\nLine 2"}
+
+      assert FromMeta.to_source(fenced) == "###\nLine 1\nLine 2\n###"
+      assert FromMeta.to_source(line) == "## Line 1\n## Line 2"
+    end
+
+    test "as_pattern, forced_pattern, named_implicit_pat, and ??? hole" do
+      assert FromMeta.to_source({:as_pattern, [], ["all", {:variable, [], "xs"}]}) == "all @ xs"
+      assert FromMeta.to_source({:forced_pattern, [], [{:variable, [], "a"}]}) == ".a"
+
+      assert FromMeta.to_source(
+               {:forced_pattern, [], [{:function_call, [name: "S"], [{:variable, [], "k"}]}]}
+             ) == ".(S(k))"
+
+      assert FromMeta.to_source({:named_implicit_pat, [name: "m"], [{:variable, [], "size"}]}) ==
+               "{m = size}"
+
+      assert FromMeta.to_source({:hole, [name: "?"], []}) == "???"
+    end
+
+    test "escaped char, string, nil symbol, exact_integer, and % remainder" do
+      assert FromMeta.to_source({:literal, [subtype: :char], ?\\}) == "'\\\\'"
+      assert FromMeta.to_source({:literal, [subtype: :char], ?'}) == "'\\''"
+      assert FromMeta.to_source({:literal, [subtype: :string], "a\n\"b\""}) == ~s("a\\n\\"b\\"")
+      assert FromMeta.to_source({:literal, [subtype: :symbol], nil}) == ":nil"
+
+      assert FromMeta.to_source({:literal, [subtype: :integer, exact_integer: "0x85"], 133}) ==
+               "0x85"
+
+      rem_ast =
+        {:binary_op, [category: :arithmetic, operator: :rem],
+         [{:variable, [], "a"}, {:variable, [], "b"}]}
+
+      assert FromMeta.to_source(rem_ast) == "a % b"
+    end
+
+    test "graded params, implicit params, public use, opaque type, let..in, and stacked decorators" do
+      fn_ast =
+        {:function_def,
+         [
+           name: "consume",
+           params: [
+             {:param, [type: {:variable, [], "Type"}, implicit: true, grade: :erased], "a"},
+             {:param, [type: {:variable, [], "a"}, grade: :linear], "x"}
+           ],
+           return_type: {:variable, [], "a"},
+           effects: [:io],
+           decorator: [
+             {:decorator, [name: "allow"], [{:literal, [subtype: :symbol], :H001}]},
+             {:decorator, [name: "total"], [{:literal, [subtype: :boolean], true}]},
+             {:property, [name: "ext"], nil}
+           ]
+         ], [{:variable, [], "x"}]}
+
+      assert FromMeta.to_source(fn_ast) ==
+               "@allow(:H001)\n@total true\n@ext\nfn consume({@erased a: Type}, @linear x: a) -> a ! Io = x"
+
+      assert FromMeta.to_source({:import, [source: "Std.Core", public: true], []}) ==
+               "public use Std.Core"
+
+      assert FromMeta.to_source(
+               {:container, [container_type: :opaque, name: "Handle", type_params: ["a"]], []}
+             ) == "opaque type Handle(a)"
+
+      let_in =
+        {:block, [let_in: true],
+         [
+           {:assignment, [let: true], [{:variable, [], "x"}, {:literal, [subtype: :integer], 1}]},
+           {:binary_op, [operator: :+],
+            [{:variable, [], "x"}, {:literal, [subtype: :integer], 2}]}
+         ]}
+
+      assert FromMeta.to_source(let_in) == "let x = 1 in x + 2"
+    end
+
+    test "operator placeholder lambdas re-sugar cleanly" do
+      ast =
+        {:lambda, [params: [{:param, [], "$op_1"}]],
+         [
+           {:binary_op, [operator: :+],
+            [{:variable, [], "$op_1"}, {:literal, [subtype: :integer], 1}]}
+         ]}
+
+      assert FromMeta.to_source(ast) == "_ + 1"
+
+      binary_ast =
+        {:lambda, [params: [{:param, [], "$op_1"}, {:param, [], "$op_2"}]],
+         [{:binary_op, [operator: :*], [{:variable, [], "$op_1"}, {:variable, [], "$op_2"}]}]}
+
+      assert FromMeta.to_source(binary_ast) == "_ * _"
+    end
+
+    test "precedencegroup renders associativity and ordering fields" do
+      ast =
+        {:precedencegroup, [name: :Pipe, assoc: :left, higher_than: [:Assignment]], []}
+
+      assert FromMeta.to_source(ast) ==
+               "precedencegroup Pipe\n  associativity: left\n  higher_than: Assignment"
+    end
+
+    test "rewrite_expr uses `in` and impossible match_arm emits `impossible`" do
+      rw = {:rewrite_expr, [], [{:variable, [], "h"}, {:variable, [], "refl"}]}
+      assert FromMeta.to_source(rw) == "rewrite h in refl"
+
+      arm = {:match_arm, [pattern: {:function_call, [name: "reflexive"], []}], []}
+      assert FromMeta.to_source(arm) == "reflexive() -> impossible"
+    end
+  end
+
+  describe "Cure v0.40.0 live compiler round-trip" do
+    @tag :cure_compiler
+    test "round-trips modern Cure v0.37–v0.40 syntax forms" do
+      if ToMeta.available?() do
+        sources = [
+          "mod M\n  const limit : Int = 100\n  local const secret = 42\n",
+          "mod M\n  fn f(n: Nat) -> Nat =\n    match n\n      Z() -> Z()\n      S(k) -> f(k)\n  termination_by n\n  decreasing_by by omega\n",
+          "mod M\n  fn p(h: Equivalent(Int, a, b), pair: Sigma(x: Int, Bool)) -> Equivalent(Int, a, b) =\n    obtain Pair(x, y) = pair\n    conv lhs => rewrite using h\n    conv rhs => rewrite backwards using h all\n    by assumption\n",
+          "mod M\n  fn thm(n: Nat, acc: Nat) -> Equivalent(Nat, n, n) =\n    induction n generalizing [acc]\n      case Z => reflexive(Z)\n      case S(k) => reflexive(S(k))\n",
+          "###\nFenced module doc.\n###\nmod M\n  fn id(x: Int) -> Int = x\n",
+          "mod M\n  fn f(xs: List(Int)) -> List(Int) = xs |> Std.List.map(_ + 1) |> Std.List.filter(_ != 0)\n",
+          "mod M\n  fn f(Some(x): Option(Int), %[a, b]: Tuple(Int, Int)) -> Int = x + a + b\n",
+          "mod M\n  proof one_plus_one : 1 + 1 == 2\n",
+          "mod M\n  fn f(expected: Int, pair: Tuple(Int, Int)) -> Bool =\n    match pair\n      %[^expected, y] when y > 0 -> true\n      _ -> false\n",
+          "mod M\n  public use Std.Core\n  use Std.{Io, String, List, Map}\n  @allow(:H001)\n  @total true\n  fn f({@erased a: Type}, @linear x: a) -> a = x\n"
+        ]
+
+        for source <- sources do
+          assert {:ok, out} = Cure.round_trip(source), "round-trip failed for #{inspect(source)}"
+          assert {:ok, _} = Cure.parse(out), "re-parse failed for #{inspect(out)}"
+        end
+      end
+    end
+  end
 end

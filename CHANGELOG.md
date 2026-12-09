@@ -1,3 +1,52 @@
+## v0.48.0
+
+### Changed — Cure adapter (v0.40.0 alignment)
+
+- **`Metastatic.Adapters.Cure.ToMeta`** — updated to align with Cure v0.40.0:
+  - Normalises `:doc_comment` nodes (both line `##` and fenced `### ... ###`),
+    v0.37–v0.40 `:function_def` metadata (`:clauses`, `:where`,
+    `:termination_by`, `:decreasing_by`, `:guards`, `:constraints`, `:effects`,
+    stacked `:decorator` lists, `const: true`), `:function_call` `:callee` /
+    `:function_type`, and `:macro_def` `:syntax_family` / `:computed_literal`
+    rules.
+  - Distills `:computed_use` and `:macro_def` `:syntax_segments` into a
+    portable, span-free `:distilled_segments` representation (preserving
+    recursive `:family` grammars, `:hole`, `:code_hole`, `:raw_hole`,
+    `:declarations_hole`, `:repeat`, and `:optional` segments) while stripping
+    opaque compiler bookkeeping.
+- **`Metastatic.Adapters.Cure.FromMeta`** — expanded Cure source reification
+  for Cure v0.37–v0.40 syntax and lossless round-tripping:
+  - Renders `const` / `local const`, `termination_by` / `decreasing_by`,
+    `obtain` proof destructuring, `conv lhs/rhs => rewrite ...`,
+    `induction ... generalizing [...]`, fenced and line `:doc_comment` nodes,
+    `precedencegroup`, `lift module`, `public use`, `opaque type`, `let ... in`,
+    stacked decorators, graded/implicit parameters (`{@erased ...}`,
+    `@linear ...`), `as_pattern`, `forced_pattern`, `named_implicit_pat`,
+    `???` holes, `rewrite ... in ...`, `impossible` match arms, exact integer
+    literals, `%` remainder, and properly escaped chars/strings/symbols.
+  - Re-sugars Cure v0.40.0 operator placeholder lambdas (`_ + 1`, `_ * _`) and
+    destructuring parameters (`Some(x): Option(Int)`, `%[a, b]: Tuple(Int, Int)`).
+  - Adds a Cure operator precedence table and multiline block argument
+    parenthesisation for indentation-safe round-trips, plus lossless
+    `:computed_use` rendering from `:distilled_segments`.
+- **Tests** — added unit tests for Cure v0.37–v0.40 rendering and live
+  compiler round-trip coverage in `test/metastatic/adapters/cure_test.exs`.
+
+## v0.47.0 – v0.47.1
+
+### Added
+
+- **C++ language adapter** (`Metastatic.Adapters.Cpp`) with a native libclang
+  subprocess bridge (`priv/parsers/cpp/`), supporting C++17–C++26, header
+  dependency resolution, clang resource directory discovery, and parallel
+  multi-file parsing, along with 25 fixtures and conformance/round-trip tests.
+
+### Fixed
+
+- Packaged `priv/parsers/cpp/{Makefile,main.cpp}` in the Hex package and
+  improved missing libclang header error reporting in `Cpp.Subprocess`.
+- Updated `Metastatic.Priv` path resolution and Java adapter subprocess tests.
+
 ## v0.46.0
 
 ### Changed

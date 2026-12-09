@@ -27,9 +27,9 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   - `from_ast/1` -- normalise an already-parsed Cure AST.
   - `normalize/1` -- compact alias for `from_ast/1`.
 
-  ## Cure v0.36.0 alignment
+  ## Cure v0.40.0 alignment
 
-  The adapter tracks the current Cure grammar (v0.36.0). The
+  The adapter tracks the current Cure grammar (v0.40.0). The
   normaliser is deliberately *structure-preserving*: every node type
   the Cure parser can emit is walked, its metadata coerced to a
   keyword list, and its children normalised recursively. Nothing is
@@ -38,31 +38,34 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
 
   The following Cure-specific concerns are handled explicitly:
 
-    * **`:source_info` spans.** Cure v0.36.0 attaches a
-      `%Cure.MetaAST.SourceInfo{}` struct to nearly every node. It is
-      preserved under the namespaced key `:cure_source_info` (see
-      `preserve_source_info?/1`) so tooling keeps byte-accurate spans
-      without leaking a foreign struct into portable MetaAST.
-    * **`:comment`.** Plain `#` comments and `##` doc comments are
-      first-party nodes; `:comment_kind` defaults to `:line`.
+    * **`:source_info` spans.** Cure attaches a `%Cure.MetaAST.SourceInfo{}`
+      struct to nearly every node. It is preserved under the namespaced
+      key `:cure_source_info` (see `preserve_source_info?/1`) so tooling
+      keeps byte-accurate spans without leaking a foreign struct into
+      portable MetaAST.
+    * **`:comment` / `:doc_comment`.** Plain `#` comments, `##` doc
+      comments, and fenced `### ... ###` doc blocks (`fenced: true`) are
+      first-party nodes; `:comment_kind` defaults to `:line` on `:comment`.
     * **`:literal` `subtype: :bytes`.** Carries either a raw binary or
       a list of `:bin_segment` children (Cure v0.20.0+).
     * **`:bin_segment`.** Specifier keys (`:type`, `:signedness`,
       `:endianness`) are coerced to atoms when they arrive as strings.
     * **`:macro_def` rules.** Rule maps keep their `:template` /
-      `:expander` ASTs normalised; opaque compiler bookkeeping keys
-      (`:source_span`, `:body_span`, `:head_span`, `:field_spans`,
-      `:segments`, `:obligations`, `:examples`) are stripped. The
-      surviving `:segments` are distilled into a portable
-      `{:lit, text}` / `{:hole, name}` / `{:repeat, seg}` /
-      `{:optional, segs}` shape (see `distill_rule_segments/1`), so a
-      printer can reconstruct the surface rule without the compiler's
-      hole records.
+      `:expander` / `:elab` ASTs normalised, preserve `:syntax_family`
+      fields/includes/productions and `:computed_literal` rules, and
+      strip opaque compiler bookkeeping keys (`:source_span`,
+      `:body_span`, `:head_span`, `:field_spans`, `:examples`).
     * **`:computed_use`.** The macro-expansion record for `fsm`, `sup`,
-      `app` and other computed macros. Its very large `:syntax_segments`
-      / `:syntax_field_types` bookkeeping is dropped, keeping the
-      surface keyword, the distilled family grammar and the argument
-      ASTs.
+      `app`, `actor`, `regex` and other computed macros. Its large
+      compiler bookkeeping is dropped while distilling `:syntax_segments`
+      into a portable, span-free `:distilled_segments` tree (plus
+      `:family_grammar` / `:header_segments`) so the printer reconstructs
+      the exact surface form.
+    * **`:function_def` v0.37–v0.40 metadata.** Multi-clause `:clauses`,
+      `:where` bindings, `:termination_by` / `:decreasing_by` well-founded
+      recursion clauses, `:guards`, `:constraints`, `:effects`, stacked
+      `:decorator` lists, and `const: true` constant definitions are all
+      normalised.
     * **`:with` / convoy pattern.** `with_abs` carries a scrutinee plus
       `:match_arm` children; the optional `proof` binder stays on
       metadata.
@@ -74,13 +77,16 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
       `:param` nodes (or bare names); both are normalised.
     * **`:implementation` `for_type`.** The implemented type is a real
       AST node and is normalised.
-    * **`:function_call` `:arg_labels`.** Cure records call-site labels
-      (`g(a: 1)`) as a list of names/nils parallel to the arguments;
-      the list is preserved verbatim.
+    * **`:function_call` `:arg_labels` / `:callee` / `:function_type`.**
+      Call-site labels (`g(a: 1)`), curried callees (`f(x)(y)`), and
+      function types (`(A, B) -> C`) are preserved and normalised.
     * **`:tactic_script` / `:tactic_computed_use`.** Raw invocation
       `%Cure.Compiler.Token{}` structs are flattened to portable
-      `%{type:, value:, line:, col:}` maps so the printer can re-emit
-      the author's own spelling without a foreign struct.
+      `%{type:, value:, lexeme:, line:, col:}` maps so the printer can
+      re-emit the author's own spelling without a foreign struct.
+    * **Proof ergonomics (v0.37+).** `induction ... generalizing [...]`,
+      `conv lhs/rhs => rewrite ...`, and `obtain pat = expr` metadata are
+      preserved cleanly.
   """
 
   alias Metastatic.Adapters.Cure.Subprocess, as: CureSubProcess
@@ -108,6 +114,8 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     :for,
     :pattern,
     :guard,
+    :guards,
+    :constraints,
     :init,
     :payload,
     :params,
@@ -116,6 +124,13 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     :template,
     :expander,
     :elab,
+    :callee,
+    # Well-founded recursion clauses (Cure v0.37.0+):
+    # `termination_by <measure>` and `decreasing_by <proof>`.
+    :termination_by,
+    :decreasing_by,
+    # Function-local `where` bindings.
+    :where,
     # `with` rematch arms keep the restated parent patterns in meta
     # (`Parent | WithPat -> …`); they are ordinary subterms.
     :parent_patterns,
@@ -135,7 +150,6 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     :body_span,
     :head_span,
     :field_spans,
-    :obligations,
     :examples,
     :module_rule,
     :progress,
@@ -221,9 +235,11 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   end
 
   defp try_load_from_cure_executable do
-    cure_bin = System.find_executable("cure") || "../../Cure/cure/cure"
+    cure_bin =
+      System.find_executable("cure") ||
+        Enum.find(["../../cure-lang/cure", "../../Cure/cure/cure"], &File.exists?/1)
 
-    if File.exists?(cure_bin) do
+    if cure_bin && File.exists?(cure_bin) do
       try do
         case :escript.extract(String.to_charlist(cure_bin), []) do
           {:ok, sections} ->
@@ -400,6 +416,18 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     {:comment, meta, text}
   end
 
+  def normalize({:doc_comment, meta, text}, opts) when is_binary(text) do
+    {:doc_comment, clean_meta(meta, opts), text}
+  end
+
+  def normalize({:unit_value, meta}, opts) do
+    {:unit_value, clean_meta(meta, opts)}
+  end
+
+  def normalize({:unit_value, meta, val}, opts) do
+    {:unit_value, clean_meta(meta, opts), val}
+  end
+
   def normalize({:literal, meta, value}, opts) do
     meta = clean_meta(meta, opts)
 
@@ -426,6 +454,7 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
       meta
       |> clean_meta(opts)
       |> normalize_params_meta(opts)
+      |> normalize_clauses_meta(opts)
       |> normalize_ast_meta_keys(opts)
 
     {:function_def, meta, Enum.map(body, &normalize(&1, opts))}
@@ -544,7 +573,10 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   end
 
   def normalize({:macro_def, meta, rules}, opts) when is_list(rules) do
-    meta = clean_meta(meta, opts)
+    meta =
+      meta
+      |> clean_meta(opts)
+      |> distill_leading_segments_meta()
 
     normalized_rules =
       Enum.map(rules, fn
@@ -558,6 +590,7 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   def normalize({:computed_use, meta, children}, opts) when is_list(meta) do
     grammar = extract_family_grammar(meta)
     header = extract_header_segments(meta)
+    distilled = extract_distilled_segments(meta)
 
     meta =
       meta
@@ -565,6 +598,7 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
       |> Keyword.drop(@computed_use_opaque_keys)
       |> maybe_put_grammar(grammar)
       |> maybe_put_header(header)
+      |> maybe_put_distilled_segments(distilled)
 
     {:computed_use, meta, normalize_children(children, opts)}
   end
@@ -650,14 +684,39 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     end
   end
 
-  # Normalise only the metadata keys that are known to hold AST nodes.
+  # Normalise only the metadata keys that are known to hold AST nodes (or
+  # lists of AST nodes, such as `:parent_patterns`, `:decorator`, `:where`,
+  # and `:constraints`).
   defp normalize_ast_meta_keys(meta, opts) do
     Enum.reduce(@ast_meta_keys, meta, fn key, acc ->
       case Keyword.get(acc, key) do
         nil -> acc
+        list when is_list(list) -> Keyword.put(acc, key, Enum.map(list, &normalize(&1, opts)))
         value -> Keyword.put(acc, key, normalize(value, opts))
       end
     end)
+  end
+
+  defp normalize_clauses_meta(meta, opts) do
+    case Keyword.get(meta, :clauses) do
+      clauses when is_list(clauses) ->
+        normalized =
+          Enum.map(clauses, fn
+            %{params: params, body: body} = clause ->
+              clause
+              |> Map.put(:params, Enum.map(params, &normalize(&1, opts)))
+              |> Map.put(:body, Enum.map(body, &normalize(&1, opts)))
+              |> normalize_map_key(:guard, opts)
+
+            other ->
+              normalize(other, opts)
+          end)
+
+        Keyword.put(meta, :clauses, normalized)
+
+      _ ->
+        meta
+    end
   end
 
   defp normalize_params_meta(meta, opts) do
@@ -746,6 +805,7 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     %{
       type: Map.get(token, :type),
       value: Map.get(token, :value),
+      lexeme: Map.get(token, :lexeme),
       line: Map.get(token, :line),
       col: Map.get(token, :col)
     }
@@ -764,13 +824,76 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
     |> normalize_map_key(:elab, opts)
     |> normalize_map_key(:source_span, opts)
     |> distill_rule_segments_key()
+    |> distill_syntax_family_rule()
     |> normalize_rule_token_keys()
   end
 
+  defp distill_leading_segments_meta(meta) do
+    case Keyword.get(meta, :leading_segments) do
+      segments when is_list(segments) and segments != [] ->
+        Keyword.put(meta, :leading_segments, Enum.map(segments, &distill_rich_segment/1))
+
+      _ ->
+        meta
+    end
+  end
+
+  defp distill_syntax_family_rule(%{kind: :syntax_family} = rule) do
+    rule
+    |> update_if_list(:fields, &distill_family_field_decl/1)
+    |> update_if_list(:productions, &distill_family_production_decl/1)
+  end
+
+  defp distill_syntax_family_rule(rule), do: rule
+
+  defp update_if_list(map, key, fun) do
+    case Map.get(map, key) do
+      list when is_list(list) -> Map.put(map, key, Enum.map(list, fun))
+      _ -> map
+    end
+  end
+
+  defp distill_family_field_decl(field) when is_map(field) do
+    %{
+      name: Map.get(field, :name),
+      shape: Map.get(field, :shape),
+      cardinality: Map.get(field, :cardinality, :required),
+      obligations: distill_obligations(Map.get(field, :obligations, []))
+    }
+  end
+
+  defp distill_family_field_decl(other), do: other
+
+  defp distill_obligations(obligations) when is_list(obligations) do
+    Enum.map(obligations, fn
+      %{interface: iface, capture: cap} -> %{interface: iface, capture: cap}
+      other -> other
+    end)
+  end
+
+  defp distill_obligations(_), do: []
+
+  defp distill_family_production_decl(prod) when is_map(prod) do
+    %{
+      fields: Map.get(prod, :fields, []),
+      segments:
+        prod
+        |> Map.get(:segments, [])
+        |> Enum.map(&distill_rich_segment/1)
+    }
+  end
+
+  defp distill_family_production_decl(other), do: other
+
   defp distill_rule_segments_key(rule) do
     case Map.get(rule, :segments) do
-      segments when is_list(segments) -> Map.put(rule, :segments, distill_rule_segments(segments))
-      _ -> rule
+      segments when is_list(segments) ->
+        rule
+        |> Map.put_new(:distilled_segments, Enum.map(segments, &distill_rich_segment/1))
+        |> Map.put(:segments, distill_rule_segments(segments))
+
+      _ ->
+        rule
     end
   end
 
@@ -950,4 +1073,80 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
 
   defp maybe_put_header(meta, []), do: meta
   defp maybe_put_header(meta, header), do: Keyword.put(meta, :header_segments, header)
+
+  # --- Portable segment distillation for `:computed_use` & `macro_def` ---
+  #
+  # Preserves the exact recursive segment structure needed by `FromMeta`
+  # (`:lit`, `:hole` with `:kind`, `:family` with recursive `:fields` /
+  # `:grammar` / `:productions`, and `:code_hole` / `:raw_hole` /
+  # `:declarations_hole` with `:delimiter`) while stripping all compiler
+  # spans and opaque structs.
+  defp extract_distilled_segments(meta) do
+    case Keyword.get(meta, :syntax_segments) do
+      segments when is_list(segments) and segments != [] ->
+        Enum.map(segments, &distill_rich_segment/1)
+
+      _ ->
+        []
+    end
+  end
+
+  defp distill_rich_segment({:lit, word}) when is_binary(word), do: {:lit, word}
+
+  defp distill_rich_segment({:hole, hole}) when is_map(hole) do
+    {:hole,
+     %{
+       name: Map.get(hole, :name),
+       kind: Map.get(hole, :kind)
+     }}
+  end
+
+  defp distill_rich_segment({kind, hole})
+       when kind in [:code_hole, :raw_hole, :declarations_hole] and is_map(hole) do
+    {kind,
+     %{
+       name: Map.get(hole, :name),
+       kind: Map.get(hole, :kind),
+       delimiter: Map.get(hole, :delimiter)
+     }}
+  end
+
+  defp distill_rich_segment({:family, family}) when is_map(family) do
+    {:family, distill_rich_family(family)}
+  end
+
+  defp distill_rich_segment({:repeat, seg}), do: {:repeat, distill_rich_segment(seg)}
+
+  defp distill_rich_segment({:optional, segs}) when is_list(segs),
+    do: {:optional, Enum.map(segs, &distill_rich_segment/1)}
+
+  defp distill_rich_segment(other), do: other
+
+  defp distill_rich_family(family) when is_map(family) do
+    %{
+      name: Map.get(family, :name),
+      fields: Enum.map(Map.get(family, :fields, []), &distill_rich_family_field/1),
+      productions: Enum.map(Map.get(family, :productions, []), &distill_family_production_decl/1)
+    }
+  end
+
+  defp distill_rich_family_field(field) when is_map(field) do
+    base = %{
+      name: Map.get(field, :name),
+      shape: Map.get(field, :shape),
+      cardinality: Map.get(field, :cardinality, :required)
+    }
+
+    case Map.get(field, :grammar) do
+      %{} = grammar -> Map.put(base, :grammar, distill_rich_family(grammar))
+      _ -> base
+    end
+  end
+
+  defp distill_rich_family_field(other), do: other
+
+  defp maybe_put_distilled_segments(meta, []), do: meta
+
+  defp maybe_put_distilled_segments(meta, segments),
+    do: Keyword.put(meta, :distilled_segments, segments)
 end

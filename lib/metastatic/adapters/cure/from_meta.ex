@@ -13,13 +13,13 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   defp emit({:literal, meta, value}, indent) do
     case meta[:subtype] do
       :integer ->
-        to_string(value)
+        Keyword.get(meta, :exact_integer) || Integer.to_string(value)
 
       :float ->
-        to_string(value)
+        float_to_string(value)
 
       :string ->
-        ~s("#{value}")
+        ~s("#{escape_string(value)}")
 
       :boolean ->
         to_string(value)
@@ -28,14 +28,16 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
         "nil"
 
       :symbol ->
-        ":#{value}"
+        symbol_to_string(value)
 
       :char ->
-        "'#{<<value::utf8>>}'"
+        char_to_string(value)
 
       :regex ->
-        {body, flags} = value
-        "~r/#{body}/#{flags}"
+        case value do
+          {body, flags} -> "/#{body}/#{flags}"
+          other -> inspect(other)
+        end
 
       :bytes ->
         emit_bytes_literal(value, indent)
@@ -49,48 +51,119 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
   defp emit({:binary_op, meta, [left, right]}, indent) do
     op = meta[:operator]
-    "#{emit(left, indent)} #{op} #{emit(right, indent)}"
+    op_str = operator_to_string(op)
+    parent = op_prec(op)
+    left_s = operand_str(left, indent, parent, :left)
+    right_s = operand_str(right, indent, parent, :right)
+    "#{left_s} #{op_str} #{right_s}"
   end
 
   defp emit({:unary_op, meta, [operand]}, indent) do
     op = meta[:operator]
-    "#{op}#{emit(operand, indent)}"
-  end
+    inner = operand_str(operand, indent, {90, :right}, :right)
 
-  # A record construction (`Point{x: 0, y: 1}`) is a `:function_call` with
-  # `record: true` whose arguments are `:pair` nodes carrying a `:field`.
-  defp emit({:function_call, meta, args}, indent) do
-    name = meta[:name]
+    case op do
+      :not ->
+        "not #{inner}"
 
-    if meta[:record] do
-      fields = Enum.map_join(args, ", ", &emit_record_field(&1, indent))
-      "#{name}{#{fields}}"
-    else
-      arg_strs = Enum.map_join(args, ", ", &emit(&1, indent))
-      "#{name}(#{arg_strs})"
+      :- ->
+        if String.starts_with?(inner, "-"), do: "- #{inner}", else: "-#{inner}"
+
+      _ ->
+        op_str = to_string(op)
+        sep = if Regex.match?(~r/\A[A-Za-z_]/, op_str), do: " ", else: ""
+        "#{op_str}#{sep}#{inner}"
     end
   end
 
-  # `let` binding. Cure v0.19.0+ also spells `have name : Prop = expr`
-  # inside proof blocks; the `:have` flag selects that surface form.
-  defp emit({:assignment, meta, [pattern, value]}, indent) do
-    keyword = if meta[:have], do: "have", else: "let"
-    type = if meta[:type_annotation], do: " : #{emit(meta[:type_annotation], indent)}", else: ""
-    "#{keyword} #{emit(pattern, indent)}#{type} = #{emit(value, indent)}"
+  # Function call, function type (`(A, B) -> C`), record construction
+  # (`Point{x: 0, y: 1}`), pipe call (`x |> f(y)`), curried call (`f(x)(y)`),
+  # and labeled arguments (`g(a: 1)`).
+  defp emit({:function_call, meta, args}, indent) do
+    name = meta[:name]
+    labels = meta[:arg_labels]
+
+    cond do
+      meta[:function_type] == true and args != [] ->
+        {param_types, [ret_type]} = Enum.split(args, -1)
+        params_str = Enum.map_join(param_types, ", ", &emit(&1, indent))
+        "(#{params_str}) -> #{emit(ret_type, indent)}"
+
+      meta[:record] == true ->
+        fields = Enum.map_join(args, ", ", &emit_record_field(&1, indent))
+        "#{name}{#{fields}}"
+
+      meta[:pipe] == true ->
+        case args do
+          [piped | rest] when rest != [] ->
+            rest_labels = if is_list(labels), do: Enum.drop(labels, 1), else: nil
+            left_s = operand_str(piped, indent, {20, :left}, :left)
+            "#{left_s} |> #{emit_call_name(name)}(#{emit_call_args(rest, indent, rest_labels)})"
+
+          [piped] ->
+            left_s = operand_str(piped, indent, {20, :left}, :left)
+            "#{left_s} |> #{emit_call_name(name)}"
+
+          [] ->
+            emit_call_name(name)
+        end
+
+      meta[:callee] != nil ->
+        callee = meta[:callee]
+
+        callee_str =
+          case callee do
+            {tag, _, _} when tag in [:function_call, :variable, :attribute_access] ->
+              emit(callee, indent)
+
+            _ ->
+              "(#{emit(callee, indent)})"
+          end
+
+        "#{callee_str}(#{emit_call_args(args, indent, labels)})"
+
+      true ->
+        "#{emit_call_name(name)}(#{emit_call_args(args, indent, labels)})"
+    end
   end
 
-  # Cure has no `if`/`then`/`else`: `pickup` (v0.35.0+) replaced it. A
-  # `:conditional` therefore only survives from hand-built MetaAST; render
-  # it as the equivalent two-clause `pickup`.
-  defp emit({:conditional, _meta, [cond_ast, then_ast, else_ast]}, indent) do
-    inner = pad(indent + 2)
+  # `let` / `have` / `obtain` binding.
+  defp emit({:assignment, meta, [pattern, value]}, indent) do
+    keyword =
+      cond do
+        meta[:obtain] -> "obtain"
+        meta[:have] -> "have"
+        true -> "let"
+      end
 
-    [
-      "pickup",
-      "#{inner}#{emit(cond_ast, indent + 2)} -> #{emit(then_ast, indent + 2)}",
-      "#{inner}else -> #{emit(else_ast, indent + 2)}"
-    ]
-    |> Enum.join("\n")
+    type = if meta[:type_annotation], do: " : #{emit(meta[:type_annotation], indent)}", else: ""
+    lhs = emit(pattern, indent)
+    rhs = emit_rhs(value, indent)
+    "#{keyword} #{lhs}#{type} = #{rhs}"
+  end
+
+  # Inline conditional `if cond then a else b` (and `elif` chains).
+  defp emit({:conditional, _meta, [cond_ast, then_ast, else_ast]}, indent) do
+    cond_str = emit(cond_ast, indent)
+    then_str = emit(then_ast, indent)
+
+    case else_ast do
+      nil ->
+        "if #{cond_str} then #{then_str}"
+
+      {:literal, meta, nil} when is_list(meta) ->
+        if Keyword.get(meta, :subtype) == :null do
+          "if #{cond_str} then #{then_str}"
+        else
+          "if #{cond_str} then #{then_str} else #{emit(else_ast, indent)}"
+        end
+
+      {:conditional, _, _} ->
+        "if #{cond_str} then #{then_str} #{emit_elif(else_ast, indent)}"
+
+      _ ->
+        "if #{cond_str} then #{then_str} else #{emit(else_ast, indent)}"
+    end
   end
 
   # A sequence of statements, one per line at `indent`. The first statement
@@ -100,6 +173,19 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   # Cure's parser emits a `mod Name` container as an *empty* node whose
   # declarations follow as flat siblings in the enclosing block. Reify that
   # layout by regrouping each container with the declarations that trail it.
+  defp emit({:block, meta, [{:assignment, _, _} = assignment, body]}, indent) do
+    if Keyword.get(meta, :let_in) do
+      "#{emit(assignment, indent)} in #{emit(body, indent)}"
+    else
+      separator = if meta[:do], do: "\n#{pad(indent + 2)}", else: "\n#{pad(indent)}"
+
+      case group_container_bodies([assignment, body]) do
+        [] -> ""
+        grouped -> Enum.map_join(grouped, separator, &emit(&1, indent))
+      end
+    end
+  end
+
   defp emit({:block, meta, exprs}, indent) do
     separator = if meta[:do], do: "\n#{pad(indent + 2)}", else: "\n#{pad(indent)}"
 
@@ -135,20 +221,37 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
   defp emit({:lambda, meta, [body]}, indent) do
     params = meta[:params] || []
-    param_names = Enum.map_join(params, ", ", fn {:param, _, n} -> to_string(n) end)
-    "fn(#{param_names}) -> #{emit(body, indent)}"
+
+    case resugar_operator_placeholder(params, body, indent) do
+      {:ok, placeholder_str} ->
+        placeholder_str
+
+      :error ->
+        param_strs = Enum.map_join(params, ", ", &emit_param(&1, indent))
+        ret = if meta[:return_type], do: " -> #{emit(meta[:return_type], indent)}", else: ""
+
+        case body do
+          {:block, _bm, [_ | _] = stmts} when length(stmts) > 1 ->
+            inner = pad(indent + 2)
+            rendered = Enum.map_join(stmts, "\n#{inner}", &emit(&1, indent + 2))
+            "fn(#{param_strs})#{ret} ->\n#{inner}#{rendered}"
+
+          _ ->
+            if multiline_body?(body) do
+              inner = pad(indent + 2)
+              "fn(#{param_strs})#{ret} ->\n#{inner}#{emit(body, indent + 2)}"
+            else
+              "fn(#{param_strs})#{ret} -> #{emit(body, indent)}"
+            end
+        end
+    end
   end
 
   defp emit({:function_def, meta, body}, indent) do
     name = meta[:name]
     params = meta[:params] || []
-
-    param_strs =
-      Enum.map_join(params, ", ", fn
-        {:param, pm, n} ->
-          if pm[:type], do: "#{to_string(n)}: #{emit(pm[:type], indent)}", else: to_string(n)
-      end)
-
+    {params, body} = resugar_destructuring_params(params, body)
+    param_strs = Enum.map_join(params, ", ", &emit_param(&1, indent))
     ret = if meta[:return_type], do: " -> #{emit(meta[:return_type], indent)}", else: ""
     vis = if meta[:visibility] == :private, do: "local ", else: ""
 
@@ -161,73 +264,85 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   end
 
   defp emit({:container, meta, body}, indent) do
-    case meta[:container_type] do
-      :module ->
-        emit_named_container("mod", meta, body, indent)
+    rendered =
+      case meta[:container_type] do
+        :module ->
+          emit_named_container("mod", meta, body, indent)
 
-      :proof ->
-        emit_named_container("proof", meta, body, indent)
+        :proof ->
+          emit_named_container("proof", meta, body, indent)
 
-      :fsm ->
-        emit_fsm(meta, body, indent)
+        :fsm ->
+          emit_fsm(meta, body, indent)
 
-      :actor ->
-        emit_actor(meta, body, indent)
+        :actor ->
+          emit_actor(meta, body, indent)
 
-      :supervisor ->
-        emit_supervisor(meta, body, indent)
+        :supervisor ->
+          emit_supervisor(meta, body, indent)
 
-      :app ->
-        emit_app(meta, body, indent)
+        :app ->
+          emit_app(meta, body, indent)
 
-      :struct ->
-        tp =
-          case meta[:type_params] do
-            nil -> ""
-            [] -> ""
-            params -> "(#{Enum.join(params, ", ")})"
-          end
+        :struct ->
+          tp = emit_container_type_params(meta, indent)
+          emit_named_container("rec", meta, body, indent, &emit_field(&1, indent + 2), tp)
 
-        emit_named_container("rec", meta, body, indent, &emit_field(&1, indent + 2), tp)
+        :enum ->
+          variants =
+            case body do
+              [] ->
+                "|"
 
-      :enum ->
-        variants = Enum.map_join(body, " | ", &emit_variant/1)
+              [{:variable, vmeta, "unit"}] ->
+                if meta[:name] == "Unit" and Keyword.get(vmeta, :variant),
+                  do: "()",
+                  else: emit_variant({:variable, vmeta, "unit"})
 
-        type_params =
-          if meta[:type_params], do: "(#{Enum.join(meta[:type_params], ", ")})", else: ""
+              _ ->
+                Enum.map_join(body, " | ", &emit_variant/1)
+            end
 
-        "type #{meta[:name]}#{type_params} = #{variants}"
+          type_params = emit_container_type_params(meta, indent)
+          "type #{meta[:name]}#{type_params} = #{variants}"
 
-      :protocol ->
-        tp = if meta[:type_params], do: "(#{Enum.join(meta[:type_params], ", ")})", else: ""
-        emit_named_container("proto", meta, body, indent, &emit(&1, indent + 2), tp)
+        :opaque ->
+          tp = emit_container_type_params(meta, indent)
+          "opaque type #{meta[:name]}#{tp}"
 
-      # Cure v0.36.0 renamed `proto`/`impl` to `interface`/`implementation`.
-      # Both spellings remain accepted by the printer so legacy MetaAST
-      # still round-trips.
-      :interface ->
-        emit_interface(meta, body, indent)
+        :protocol ->
+          tp = emit_container_type_params(meta, indent)
+          emit_named_container("proto", meta, body, indent, &emit(&1, indent + 2), tp)
 
-      :implementation ->
-        emit_implementation(meta, body, indent)
+        # Cure v0.36.0 renamed `proto`/`impl` to `interface`/`implementation`.
+        # Both spellings remain accepted by the printer so legacy MetaAST
+        # still round-trips.
+        :interface ->
+          emit_interface(meta, body, indent)
 
-      :primitive ->
-        emit_named_container("primitive", meta, body, indent)
+        :implementation ->
+          emit_implementation(meta, body, indent)
 
-      other ->
-        emit_named_container(to_string(other || "container"), meta, body, indent)
-    end
+        :primitive ->
+          emit_named_container("primitive", meta, body, indent)
+
+        other ->
+          emit_named_container(to_string(other || "container"), meta, body, indent)
+      end
+
+    maybe_prepend_decorators(rendered, nil, meta[:decorator], indent)
   end
 
   defp emit({:import, meta, _}, _indent) do
     source = meta[:source]
     items = meta[:items]
     alias_name = meta[:alias]
+    prefix = if meta[:public], do: "public use", else: "use"
 
     cond do
-      items && items != [] -> "use #{source}.{#{Enum.join(items, ", ")}}"
-      alias_name -> "use #{source} as #{alias_name}"
-      true -> "use #{source}"
+      items && items != [] -> "#{prefix} #{source}.{#{Enum.join(items, ", ")}}"
+      alias_name -> "#{prefix} #{source} as #{alias_name}"
+      true -> "#{prefix} #{source}"
     end
   end
 
@@ -257,7 +372,7 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   defp emit({:record_update, meta, [base | fields]}, indent) do
     name = meta[:name]
     base_str = emit(base, indent)
-    fields_str = Enum.map_join(fields, ", ", &emit(&1, indent))
+    fields_str = Enum.map_join(fields, ", ", &emit_record_field(&1, indent))
     "#{name}{#{base_str} | #{fields_str}}"
   end
 
@@ -276,11 +391,36 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   # line depending on `:comment_kind`. Callers (block, container) are
   # responsible for placing the result at the correct column; this helper
   # returns only the leading marker and the payload text.
-  defp emit({:comment, meta, text}, _indent) when is_binary(text) do
+  defp emit({:comment, meta, text}, indent) when is_binary(text) do
     case meta[:comment_kind] do
-      :doc -> "## #{text}"
-      :block -> "/* #{text} */"
-      _ -> "# #{text}"
+      :doc ->
+        emit_prefixed_lines(text, "##", indent)
+
+      :block ->
+        "/* #{text} */"
+
+      _ ->
+        emit_prefixed_lines(text, "#", indent)
+    end
+  end
+
+  # Documentation comment node (Cure v0.37+): `## ...` or fenced `### ... ###`.
+  defp emit({:doc_comment, meta, text}, indent) when is_binary(text) do
+    if is_list(meta) and Keyword.get(meta, :fenced, false) do
+      prefix = pad(indent)
+
+      body =
+        text
+        |> String.trim_trailing("\n")
+        |> String.split("\n")
+        |> Enum.map_join("\n", fn
+          "" -> ""
+          line -> prefix <> line
+        end)
+
+      "###\n" <> body <> "\n" <> prefix <> "###"
+    else
+      emit_prefixed_lines(text, "##", indent)
     end
   end
 
@@ -320,15 +460,21 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   end
 
   defp emit({:param, meta, name}, indent) do
-    type = if meta[:type], do: ": #{emit(meta[:type], indent)}", else: ""
-    "#{to_string(name)}#{type}"
+    emit_param({:param, meta, name}, indent)
   end
 
   defp emit({:macro_def, meta, rules}, indent) do
     name = meta[:name]
     pad = pad(indent + 2)
 
-    header = "macro #{name}"
+    header =
+      case meta[:leading_segments] do
+        segments when is_list(segments) and segments != [] ->
+          "macro #{name} #{emit_macro_segments(segments)}"
+
+        _ ->
+          "macro #{name}"
+      end
 
     case rules do
       [] ->
@@ -348,16 +494,33 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  defp emit({:precedencegroup, meta, _}, _indent) do
+  defp emit({:precedencegroup, meta, _}, indent) do
     name = Keyword.get(meta, :name)
-    "precedencegroup #{name}"
+    inner = pad(indent + 2)
+
+    fields =
+      [
+        case Keyword.get(meta, :assoc) do
+          nil -> nil
+          assoc -> "associativity: #{assoc}"
+        end,
+        emit_precedencegroup_list("higher_than", Keyword.get(meta, :higher_than)),
+        emit_precedencegroup_list("lower_than", Keyword.get(meta, :lower_than))
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    case fields do
+      [] -> "precedencegroup #{name}"
+      _ -> "precedencegroup #{name}\n#{inner}" <> Enum.join(fields, "\n#{inner}")
+    end
   end
 
   defp emit({:fixity, meta, _}, _indent) do
+    builtin = if Keyword.get(meta, :builtin, false), do: "builtin ", else: ""
     fixity = Keyword.get(meta, :fixity, "infix")
     op = Keyword.get(meta, :operator, "")
     group = Keyword.get(meta, :group, "")
-    "#{fixity} `#{op}` : #{group}"
+    "#{builtin}#{fixity} `#{op}` : #{group}"
   end
 
   # --- Cure v0.21.0+ pattern & control-flow nodes -------------------------
@@ -373,29 +536,56 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  # `pattern [when guard] -> body`.
+  # `pattern [when guard] -> body` (or `impossible`).
   defp emit({:match_arm, meta, body}, indent) do
     pattern = emit(meta[:pattern] || {:wildcard, [], nil}, indent)
     guard = if meta[:guard], do: " when #{emit(meta[:guard], indent)}", else: ""
-    rendered_body = emit_body_inline(body, indent)
 
-    case rendered_body do
-      "\n" <> _ = multiline ->
-        String.trim_trailing("#{pattern}#{guard} ->") <> multiline
+    if meta[:impossible] == true or body == [] or body == [nil] do
+      "#{pattern}#{guard} -> impossible"
+    else
+      rendered_body = emit_body_inline(body, indent)
 
-      _ ->
-        "#{pattern}#{guard} -> #{rendered_body}"
+      case rendered_body do
+        "\n" <> _ = multiline ->
+          String.trim_trailing("#{pattern}#{guard} ->") <> multiline
+
+        _ ->
+          "#{pattern}#{guard} -> #{rendered_body}"
+      end
     end
   end
 
-  # `with scrutinee` -- the Idris-style convoy pattern (Cure v0.36.0).
-  defp emit({:with_abs, _meta, [scrutinee | arms]}, indent) do
+  # `with scrutinee [proof h]` -- the Idris-style convoy pattern (Cure v0.36.0+).
+  defp emit({:with_abs, meta, [scrutinee | arms]}, indent) do
+    proof_str = if meta[:proof], do: " proof #{meta[:proof]}", else: ""
     inner = pad(indent + 2)
     rendered = Enum.map_join(arms, "\n#{inner}", &emit(&1, indent + 2))
 
     case arms do
-      [] -> "with #{emit(scrutinee, indent)}"
-      _ -> "with #{emit(scrutinee, indent)}\n#{inner}#{rendered}"
+      [] -> "with #{emit(scrutinee, indent)}#{proof_str}"
+      _ -> "with #{emit(scrutinee, indent)}#{proof_str}\n#{inner}#{rendered}"
+    end
+  end
+
+  # `ParentPat | WithPat [when guard] -> body` inside a `with` block.
+  defp emit({:with_rematch_arm, meta, body}, indent) do
+    parents = meta[:parent_patterns] || []
+    parent_str = Enum.map_join(parents, ", ", &emit(&1, indent))
+    pattern = emit(meta[:pattern] || {:wildcard, [], nil}, indent)
+    guard = if meta[:guard], do: " when #{emit(meta[:guard], indent)}", else: ""
+    rendered_body = emit_body_inline(body, indent)
+
+    lhs =
+      if parent_str == "" do
+        "#{pattern}#{guard}"
+      else
+        "#{parent_str} | #{pattern}#{guard}"
+      end
+
+    case rendered_body do
+      "\n" <> _ = multiline -> String.trim_trailing("#{lhs} ->") <> multiline
+      _ -> "#{lhs} -> #{rendered_body}"
     end
   end
 
@@ -411,11 +601,21 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   end
 
   defp emit({:pickup_clause, _meta, [guard, body]}, indent) do
-    "#{emit(guard, indent)} -> #{emit_body_inline([body], indent)}"
+    rendered_body = emit_body_inline([body], indent)
+
+    case rendered_body do
+      "\n" <> _ = multiline -> "#{emit(guard, indent)} ->" <> multiline
+      _ -> "#{emit(guard, indent)} -> #{rendered_body}"
+    end
   end
 
   defp emit({:pickup_else, _meta, body}, indent) do
-    "else -> #{emit_body_inline(body, indent)}"
+    rendered_body = emit_body_inline(body, indent)
+
+    case rendered_body do
+      "\n" <> _ = multiline -> "else ->" <> multiline
+      _ -> "else -> #{rendered_body}"
+    end
   end
 
   # `try` / `catch` / `finally`. The final child is the finally body when
@@ -493,7 +693,23 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     "Sigma(#{inner})"
   end
 
-  # `Pi(x: T) -> U` -- dependent function type.
+  # `(x: T, y: U) -> V` -- dependent function type (Pi).
+  defp emit({:pi_type, meta, children}, indent)
+       when is_list(children) and length(children) >= 2 do
+    binders = meta[:binders] || []
+    {doms, [ret]} = Enum.split(children, length(children) - 1)
+
+    dom_strs =
+      binders
+      |> Enum.zip(doms)
+      |> Enum.map(fn
+        {nil, d} -> emit(d, indent)
+        {name, d} -> "#{name}: #{emit(d, indent)}"
+      end)
+
+    "(" <> Enum.join(dom_strs, ", ") <> ") -> " <> emit(ret, indent)
+  end
+
   defp emit({:pi_type, meta, body}, indent) do
     binders = meta[:binders] || []
     {dom, cod} = split_pi(body)
@@ -505,7 +721,7 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
         many -> Enum.map_join(many, ", ", &"#{&1}: #{emit(dom, indent)}")
       end
 
-    "Pi(#{binder_str}) -> #{emit(cod, indent)}"
+    "(#{binder_str}) -> #{emit(cod, indent)}"
   end
 
   # `A -> B -> C` -- right-associative function-type chain.
@@ -523,18 +739,45 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     Enum.map_join(members, " | ", &emit(&1, indent))
   end
 
-  # A named domain binder (`xs: List(a)`) inside a Sigma / Pi telescope.
+  # A named domain binder (`(xs: List(a))` / `(@erased n : Nat)`).
   defp emit({:named_dom, meta, [type]}, indent) do
-    "#{meta[:name]}: #{emit(type, indent)}"
+    rendered = emit_binder_domain(type, indent)
+
+    case meta[:grade] do
+      nil -> "(#{meta[:name]}: #{rendered})"
+      grade -> "(@#{grade} #{meta[:name]} : #{rendered})"
+    end
   end
 
-  # An implicit domain binder (`{coefficients: List(Int)}`).
+  # An implicit domain binder (`{coefficients: List(Int)}` / `{@erased a: Type}`).
   defp emit({:implicit_dom, meta, [type]}, indent) do
-    "{#{meta[:name]}: #{emit(type, indent)}}"
+    rendered = emit_binder_domain(type, indent)
+
+    case meta[:grade] do
+      nil -> "{#{meta[:name]}: #{rendered}}"
+      grade -> "{@#{grade} #{meta[:name]}: #{rendered}}"
+    end
   end
 
-  defp emit({:named_implicit_pat, meta, [type]}, indent) do
-    "{#{meta[:name]}: #{emit(type, indent)}}"
+  # Named implicit pattern (`{m = size}`).
+  defp emit({:named_implicit_pat, meta, [pat]}, indent) do
+    "{#{meta[:name]} = #{emit(pat, indent)}}"
+  end
+
+  # As-pattern (`name @ pattern`).
+  defp emit({:as_pattern, _meta, [name, inner]}, indent) when is_binary(name) do
+    "#{name} @ #{emit(inner, indent)}"
+  end
+
+  # Forced (dot) pattern (`.x` / `.(expr)`).
+  defp emit({:forced_pattern, _meta, [inner]}, indent) do
+    inner_str = emit(inner, indent)
+
+    case inner do
+      {:variable, _, _} -> "." <> inner_str
+      {:literal, _, _} -> "." <> inner_str
+      _ -> ".(" <> inner_str <> ")"
+    end
   end
 
   # `y: T` -- a type-ascribed pattern.
@@ -596,31 +839,33 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  # `Ctor : ResultType` -- a GADT constructor. Its body is an `:arrow_chain`
-  # whose leading `:named_dom` / `:implicit_dom` entries are the constructor
-  # parameters and whose final entry is the result type:
-  #
-  #     mk_pool : capacity: Int -> Pool(avail, in_use)
-  #     bs : Below(n) -> Below(S(n))
-  #
-  # A chain with no named binders is a plain function type and keeps its
-  # arrows.
+  # `Ctor : (x: A) -> (y: B) -> ResultType` -- a GADT constructor.
   defp emit({:gadt_ctor, meta, body}, indent) do
     name = meta[:name]
 
     case body do
       [{:arrow_chain, _am, parts}] ->
-        {params, [result]} =
-          case Enum.split(parts, -1) do
-            {ps, [r]} -> {ps, [r]}
-            {ps, []} -> {ps, [{:variable, [], "Type"}]}
-          end
+        chain =
+          Enum.map_join(parts, " -> ", fn
+            {:named_dom, _, _} = dom ->
+              emit(dom, indent)
 
-        if params != [] and Enum.all?(params, &dom_binder?/1) do
-          "#{name} : (#{Enum.map_join(params, ", ", &emit(&1, indent))}) -> #{emit(result, indent)}"
-        else
-          "#{name} : #{Enum.map_join(parts, " -> ", &emit(&1, indent))}"
-        end
+            {:implicit_dom, _, _} = dom ->
+              emit(dom, indent)
+
+            {:pi_type, _, _} = pi ->
+              "(" <> emit_ctor_function_type(pi, indent) <> ")"
+
+            {:function_call, fmeta, _} = fcall ->
+              if Keyword.get(fmeta, :function_type),
+                do: "(" <> emit_ctor_function_type(fcall, indent) <> ")",
+                else: emit(fcall, indent)
+
+            other ->
+              emit(other, indent)
+          end)
+
+        "#{name} : #{chain}"
 
       _ ->
         args = Enum.map_join(body, " ", &emit(&1, indent))
@@ -632,11 +877,12 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  # `typealias Name = T`.
-  defp emit({:type_annotation, meta, body}, _indent) do
+  # `typealias Name(params) = T`.
+  defp emit({:type_annotation, meta, body}, indent) do
     keyword = if meta[:typealias], do: "typealias", else: "type"
+    tp = emit_container_type_params(meta, indent)
     variants = Enum.map_join(body, " | ", &emit_variant/1)
-    "#{keyword} #{meta[:name]} = #{variants}"
+    "#{keyword} #{meta[:name]}#{tp} = #{variants}"
   end
 
   # --- Cure v0.36.0 proof / tactic kernel --------------------------------
@@ -680,22 +926,46 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     "\n#{inner}#{rendered}"
   end
 
-  # `rewrite using h` / `rewrite backwards using h`.
+  # `rewrite [backwards] using h [all | at N | in name]` and
+  # `conv lhs/rhs => rewrite [backwards] using h [all]` (Cure v0.37+).
   defp emit({:rewrite_command, meta, args}, indent) do
-    direction = if meta[:direction] == :backward, do: "backwards ", else: ""
-    target = if meta[:target] && meta[:target] != :goal, do: " in #{meta[:target]}", else: ""
-    "rewrite #{direction}using #{Enum.map_join(args, ", ", &emit(&1, indent))}#{target}"
+    direction =
+      if meta[:direction] in [:backward, :backwards], do: "backwards ", else: ""
+
+    args_str = Enum.map_join(args, ", ", &emit(&1, indent))
+
+    case meta[:target] do
+      {:conv, side} ->
+        "conv #{side} => rewrite #{direction}using #{args_str}"
+
+      {:conv, side, :all} ->
+        "conv #{side} => rewrite #{direction}using #{args_str} all"
+
+      :all ->
+        "rewrite #{direction}using #{args_str} all"
+
+      {:at, occ} ->
+        "rewrite #{direction}using #{args_str} at #{occ}"
+
+      {:in, name} ->
+        "rewrite #{direction}using #{args_str} in #{name}"
+
+      _ ->
+        "rewrite #{direction}using #{args_str}"
+    end
   end
 
-  # `rewrite h into e` -- the expression-level eliminator.
+  # `rewrite h in e` -- the expression-level eliminator.
   defp emit({:rewrite_expr, _meta, [hypothesis, target]}, indent) do
-    "rewrite #{emit(hypothesis, indent)} into #{emit(target, indent)}"
+    "rewrite #{emit(hypothesis, indent)} in #{emit(target, indent)}"
   end
 
-  defp emit({:simplify_command, _meta, args}, indent) do
+  defp emit({:simplify_command, meta, args}, indent) do
+    head = if meta[:trace], do: "simplify?", else: "simplify"
+
     case args do
-      [] -> "simplify"
-      _ -> "simplify using #{Enum.map_join(args, ", ", &emit(&1, indent))}"
+      [] -> head
+      _ -> "#{head} using #{Enum.map_join(args, ", ", &emit(&1, indent))}"
     end
   end
 
@@ -714,22 +984,65 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     "#{kind} #{Enum.map_join(args, ", ", &emit(&1, indent))}"
   end
 
-  # `induction x` followed by `case Ctor => ...` branches.
-  defp emit({:induction, _meta, [scrutinee | cases]}, indent) do
+  defp emit({:tactic_script, meta, body}, indent) do
+    case meta[:tactic_use_tokens] do
+      tokens when is_list(tokens) and tokens != [] ->
+        emit_tactic_tokens(tokens, indent)
+
+      _ ->
+        case body do
+          [single] -> emit(single, indent)
+          _ -> Enum.map_join(body, "\n#{pad(indent)}", &emit(&1, indent))
+        end
+    end
+  end
+
+  defp emit({:tactic_computed_use, meta, args}, indent) do
+    prefix = if meta[:explicit_by], do: "by ", else: ""
+
+    invocation =
+      case meta[:tactic_use_tokens] do
+        tokens when is_list(tokens) and tokens != [] ->
+          emit_tactic_tokens(tokens, indent)
+
+        _ ->
+          Enum.join([meta[:keyword] | Enum.map(args, &emit(&1, indent))], " ")
+      end
+
+    prefix <> invocation
+  end
+
+  # `induction x [generalizing [y, z]]` followed by `case Ctor => ...` branches.
+  defp emit({:induction, meta, [scrutinee | cases]}, indent) do
+    gen_str =
+      case meta[:generalizing] do
+        nil -> ""
+        [] -> ""
+        [single] -> " generalizing #{single}"
+        many when is_list(many) -> " generalizing [#{Enum.join(many, ", ")}]"
+      end
+
     inner = pad(indent + 2)
     rendered = Enum.map_join(cases, "\n#{inner}", &emit(&1, indent + 2))
 
     case cases do
-      [] -> "induction #{emit(scrutinee, indent)}"
-      _ -> "induction #{emit(scrutinee, indent)}\n#{inner}#{rendered}"
+      [] -> "induction #{emit(scrutinee, indent)}#{gen_str}"
+      _ -> "induction #{emit(scrutinee, indent)}#{gen_str}\n#{inner}#{rendered}"
     end
   end
 
   defp emit({:induction_case, meta, [name | body]}, indent) do
     impossible = if meta[:impossible], do: " (impossible)", else: ""
-    inner = pad(indent + 2)
-    rendered = Enum.map_join(body, "\n#{inner}", &emit(&1, indent + 2))
-    "case #{emit(name, indent)}#{impossible} =>\n#{inner}#{rendered}"
+
+    case body do
+      [nil] ->
+        "case #{emit(name, indent)}#{impossible} => impossible"
+
+      _ ->
+        inner = pad(indent + 2)
+        rendered = Enum.map_join(body, "\n#{inner}", &emit(&1, indent + 2))
+        "case #{emit(name, indent)}#{impossible} =>\n#{inner}#{rendered}"
+    end
   end
 
   # --- Cure v0.36.0 macro / quotation nodes ------------------------------
@@ -783,17 +1096,56 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  # A computed macro invocation (`fsm`, `sup`, `app`, `actor`, ...). The
-  # node carries the expander function followed by the captured
-  # `:macro_input`; only the latter is surface syntax.
+  # A computed macro invocation (`fsm`, `sup`, `app`, `actor`, `regex`, ...).
+  # Prefers the lossless `:distilled_segments` preserved by `ToMeta`, falling
+  # back to the legacy `:family_grammar` heuristic for hand-built MetaAST.
   defp emit({:computed_use, meta, children}, indent) do
     case Enum.find(children, &match?({:macro_input, _, _}, &1)) do
       nil ->
-        keyword = meta[:keyword] || "computed"
-        keyword
+        meta[:keyword] || "computed"
 
-      macro_input ->
-        emit_macro_input(macro_input, meta, indent)
+      {:macro_input, _mi, args} = macro_input ->
+        keyword = meta[:keyword] || ""
+
+        case {keyword, args} do
+          {"regex", [{:literal, _, pattern}, {:literal, _, flags}]}
+          when is_binary(pattern) and is_binary(flags) ->
+            "/#{pattern}/#{flags}"
+
+          _ ->
+            case meta[:distilled_segments] do
+              segments when is_list(segments) and segments != [] ->
+                emit_distilled_computed_use(keyword, segments, args, indent)
+
+              _ ->
+                emit_macro_input(macro_input, meta, indent)
+            end
+        end
+    end
+  end
+
+  # `lift module Name` (Cure macro module lifting).
+  defp emit({:lift_module, meta, []}, indent) do
+    name =
+      case meta[:module] do
+        {:macro_hole, n} -> n
+        {:macro_path_hole, prefix, n} -> "#{prefix}.#{n}"
+        other -> to_string(other)
+      end
+
+    inner = pad(indent + 2)
+
+    lines =
+      [
+        if(meta[:behaviour], do: "behaviour #{meta[:behaviour]}"),
+        Enum.map(meta[:declarations] || [], &emit(&1, indent + 2))
+      ]
+      |> List.flatten()
+      |> Enum.reject(&is_nil/1)
+
+    case lines do
+      [] -> "lift module #{name}"
+      _ -> "lift module #{name}\n#{inner}" <> Enum.join(lines, "\n#{inner}")
     end
   end
 
@@ -834,8 +1186,14 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
   # --- Cure v0.36.0 misc nodes -------------------------------------------
 
-  # `?goal` -- an unfilled hole.
-  defp emit({:hole, meta, _}, _indent), do: "?#{meta[:name] || "_"}"
+  # `?goal` / `???` -- an unfilled hole.
+  defp emit({:hole, meta, _}, _indent) do
+    case meta[:name] do
+      "?" -> "???"
+      nil -> "?_"
+      name -> "?#{name}"
+    end
+  end
 
   # `declarations` -- an explicit declaration section inside a module.
   defp emit({:declarations_block, _meta, body}, indent) do
@@ -853,13 +1211,22 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     "send #{emit(pid, indent)}, #{emit(message, indent)}"
   end
 
-  defp emit({:async_operation, _meta, children}, indent) do
+  defp emit({:async_operation, meta, children}, indent) do
     inner = pad(indent + 2)
     rendered = Enum.map_join(children, "\n#{inner}", &emit(&1, indent + 2))
 
+    timeout_str =
+      case meta[:timeout] do
+        {timeout_expr, timeout_body} ->
+          "\n#{inner}after #{emit(timeout_expr, indent + 2)} -> #{emit(timeout_body, indent + 2)}"
+
+        _ ->
+          ""
+      end
+
     case children do
       [] -> "spawn"
-      [{:match_arm, _, _} | _] -> "receive\n#{inner}#{rendered}"
+      [{:match_arm, _, _} | _] -> "receive\n#{inner}#{rendered}#{timeout_str}"
       _ -> "spawn #{rendered}"
     end
   end
@@ -1011,10 +1378,6 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end)
   end
 
-  defp dom_binder?({:named_dom, _, _}), do: true
-  defp dom_binder?({:implicit_dom, _, _}), do: true
-  defp dom_binder?(_), do: false
-
   # A record field inside `Name{field: value}`. The field name is either in
   # the `:pair` metadata (`:field`) or carried as the pair's key literal.
   defp emit_record_field({:pair, meta, [key, value]}, indent) do
@@ -1049,7 +1412,7 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     end
   end
 
-  # `interface Name(params) requires A, B` with the callback signatures.
+  # `interface Name(params) requires A(params), B(params)` with the callback signatures.
   defp emit_interface(meta, body, indent) do
     name = meta[:name]
     params = meta[:params] || []
@@ -1062,8 +1425,22 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
     requires_str =
       case meta[:requires] || [] do
-        [] -> ""
-        reqs -> " requires #{Enum.map_join(reqs, ", ", &emit_type_param(&1, indent))}"
+        [] ->
+          ""
+
+        reqs ->
+          rendered_reqs =
+            Enum.map_join(reqs, ", ", fn req ->
+              req_s = emit_type_param(req, indent)
+
+              if params != [] and is_binary(req) and not String.contains?(req_s, "(") do
+                "#{req_s}#{params_str}"
+              else
+                req_s
+              end
+            end)
+
+          " requires #{rendered_reqs}"
       end
 
     header = "interface #{name}#{params_str}#{requires_str}"
@@ -1669,35 +2046,122 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
   defp quote_name(name) when is_atom(name), do: quote_name(to_string(name))
   defp quote_name(other), do: to_string(other)
 
-  defp emit_function_def(_meta, body, indent, vis, name, param_strs, ret) do
-    header = "#{vis}fn #{quote_name(name)}(#{param_strs})#{ret}"
+  defp emit_function_def(meta, body, indent, vis, name, param_strs, ret) do
+    effects_str =
+      case meta[:effects] do
+        effs when is_list(effs) and effs != [] ->
+          " ! " <> Enum.map_join(effs, ", ", &(Atom.to_string(&1) |> String.capitalize()))
 
-    case body do
-      [] ->
-        header
+        _ ->
+          ""
+      end
 
-      # A single `:block` body is the multi-statement form: render its
-      # statements one per line, nested under the header.
-      [{:block, _meta, []}] ->
-        header
+    guard_str =
+      case meta[:guards] do
+        nil -> ""
+        guard -> " when #{emit(guard, indent)}"
+      end
 
-      [{:block, _meta, statements}] ->
-        inner = pad(indent + 2)
-        rendered = Enum.map_join(statements, "\n#{inner}", &emit(&1, indent + 2))
-        "#{header} =\n#{inner}#{rendered}"
+    constraints_str =
+      case meta[:constraints] do
+        cs when is_list(cs) and cs != [] ->
+          " requires " <> Enum.map_join(cs, ", ", &emit(&1, indent))
 
-      [single] ->
-        if multiline_body?(single) do
+        _ ->
+          ""
+      end
+
+    header =
+      if meta[:const] do
+        const_type =
+          if meta[:return_type], do: " : #{emit(meta[:return_type], indent)}", else: ""
+
+        "#{vis}const #{quote_name(name)}#{const_type}"
+      else
+        "#{vis}fn #{quote_name(name)}(#{param_strs})#{ret}#{effects_str}#{guard_str}#{constraints_str}"
+      end
+
+    clauses = meta[:clauses]
+
+    result =
+      cond do
+        is_list(clauses) and clauses != [] ->
           inner = pad(indent + 2)
-          "#{header} =\n#{inner}#{emit(single, indent + 2)}"
-        else
-          "#{header} = #{emit(single, indent)}"
-        end
 
-      statements ->
+          clauses_str =
+            Enum.map_join(clauses, "\n#{inner}", &emit_fn_clause(&1, indent + 2))
+
+          "#{header}\n#{inner}#{clauses_str}"
+
+        body == [] ->
+          header
+
+        match?([{:block, _, []}], body) ->
+          header
+
+        match?([{:block, _, _}], body) ->
+          [{:block, _bmeta, statements}] = body
+          inner = pad(indent + 2)
+          rendered = Enum.map_join(statements, "\n#{inner}", &emit(&1, indent + 2))
+          "#{header} =\n#{inner}#{rendered}"
+
+        length(body) == 1 ->
+          [single] = body
+
+          if multiline_body?(single) do
+            inner = pad(indent + 2)
+            "#{header} =\n#{inner}#{emit(single, indent + 2)}"
+          else
+            "#{header} = #{emit(single, indent)}"
+          end
+
+        true ->
+          inner = pad(indent + 2)
+          rendered = Enum.map_join(body, "\n#{inner}", &emit(&1, indent + 2))
+          "#{header} =\n#{inner}#{rendered}"
+      end
+
+    result = append_termination_clauses(result, meta, indent)
+    result = append_where_clauses(result, meta, indent)
+    maybe_prepend_decorators(result, meta[:extern], meta[:decorator], indent)
+  end
+
+  defp emit_fn_clause(%{params: params, guard: guard, body: body}, indent) do
+    params_str = Enum.map_join(params, ", ", &emit(&1, indent))
+    guard_str = if guard, do: " when #{emit(guard, indent)}", else: ""
+    rendered_body = emit_body_inline(body, indent)
+
+    case rendered_body do
+      "\n" <> _ = multiline -> "| #{params_str}#{guard_str} ->" <> multiline
+      _ -> "| #{params_str}#{guard_str} -> #{rendered_body}"
+    end
+  end
+
+  defp append_termination_clauses(result, meta, indent) do
+    prefix = pad(indent)
+
+    result =
+      case meta[:termination_by] do
+        nil -> result
+        measure -> "#{result}\n#{prefix}termination_by #{emit(measure, indent)}"
+      end
+
+    case meta[:decreasing_by] do
+      nil -> result
+      proof -> "#{result}\n#{prefix}decreasing_by #{emit(proof, indent)}"
+    end
+  end
+
+  defp append_where_clauses(result, meta, indent) do
+    case meta[:where] do
+      bindings when is_list(bindings) and bindings != [] ->
+        prefix = pad(indent)
         inner = pad(indent + 2)
-        rendered = Enum.map_join(statements, "\n#{inner}", &emit(&1, indent + 2))
-        "#{header} =\n#{inner}#{rendered}"
+        rendered = Enum.map_join(bindings, "\n#{inner}", &emit(&1, indent + 2))
+        "#{result}\n#{prefix}where\n#{inner}#{rendered}"
+
+      _ ->
+        result
     end
   end
 
@@ -1725,28 +2189,36 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
 
   defp emit_macro_rule(%{kind: :syntax} = rule, indent) do
     keyword = rule[:keyword] || ""
+    segments_str = emit_rule_segments_suffix(rule[:distilled_segments] || rule[:segments])
     keyword_str = if keyword != "", do: " #{keyword}", else: ""
     contextual = if rule[:contextual], do: " contextual", else: ""
 
     target = rule[:template] || rule[:expander]
 
     if target do
-      "syntax#{keyword_str}#{contextual} becomes #{emit(target, indent)}"
+      "syntax#{keyword_str}#{segments_str}#{contextual} becomes #{emit(target, indent)}"
     else
-      "syntax#{keyword_str}#{contextual}"
+      "syntax#{keyword_str}#{segments_str}#{contextual}"
     end
   end
 
   defp emit_macro_rule(%{kind: :computed} = rule, indent) do
     keyword = rule[:keyword] || ""
-    keyword_str = if keyword != "", do: " #{keyword} ", else: " "
+    segments_str = emit_rule_segments_suffix(rule[:distilled_segments] || rule[:segments])
+    keyword_str = if keyword != "", do: " #{keyword}", else: ""
     elab = rule[:elab] || rule[:template] || rule[:expander]
     verb = if rule[:direct_inputs], do: "computed directly by", else: "computed by"
-    "syntax#{keyword_str}#{verb} #{emit(elab, indent)}"
+    "syntax#{keyword_str}#{segments_str} #{verb} #{emit(elab, indent)}"
   end
 
-  defp emit_macro_rule(%{kind: :literal, template: template}, indent) do
-    "literal becomes #{emit(template, indent)}"
+  defp emit_macro_rule(%{kind: :literal, template: template} = rule, indent) do
+    segments_str = emit_rule_segments_suffix(rule[:distilled_segments] || rule[:segments])
+    "literal#{segments_str} becomes #{emit(template, indent)}"
+  end
+
+  defp emit_macro_rule(%{kind: :computed_literal, elab: elab} = rule, indent) do
+    segments_str = emit_rule_segments_suffix(rule[:distilled_segments] || rule[:segments])
+    "literal#{segments_str} computed by #{emit(elab, indent)}"
   end
 
   defp emit_macro_rule(%{kind: :accepts, family: family}, _indent) do
@@ -1757,8 +2229,44 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
     "expands with #{emit(expander, indent)}"
   end
 
-  defp emit_macro_rule(%{kind: :syntax_family, name: name}, _indent) do
-    "syntax family #{name}"
+  defp emit_macro_rule(%{kind: :syntax_family, name: name} = rule, indent) do
+    inner = pad(indent + 2)
+
+    include_lines =
+      rule
+      |> Map.get(:includes, [])
+      |> Enum.map(fn
+        {inc, _line, _col} -> "includes #{inc}"
+        inc -> "includes #{inc}"
+      end)
+
+    production_lines =
+      rule
+      |> Map.get(:productions, [])
+      |> Enum.map(fn prod ->
+        "syntax " <> emit_production_decl_segments(Map.get(prod, :segments, []))
+      end)
+
+    field_lines =
+      rule
+      |> Map.get(:fields, [])
+      |> Enum.map(&emit_family_field_decl/1)
+
+    case include_lines ++ production_lines ++ field_lines do
+      [] -> "syntax family #{name}"
+      lines -> "syntax family #{name}\n#{inner}" <> Enum.join(lines, "\n#{inner}")
+    end
+  end
+
+  defp emit_macro_rule(%{kind: :explain, clauses: clauses}, indent) when is_list(clauses) do
+    inner = pad(indent + 2)
+
+    lines =
+      Enum.map(clauses, fn %{point: point, body: body} ->
+        "#{point} => #{emit(body, indent + 2)}"
+      end)
+
+    "explain\n#{inner}" <> Enum.join(lines, "\n#{inner}")
   end
 
   defp emit_macro_rule(%{kind: :open_category, name: name}, _indent) do
@@ -1986,4 +2494,698 @@ defmodule Metastatic.Adapters.Cure.FromMeta do
       chain -> "#{emit(value, indent)}::#{Enum.join(chain, "-")}"
     end
   end
+
+  # --- Cure v0.40.0 ergonomics re-sugaring helpers -----------------------
+
+  # Re-sugar Cure v0.40.0 operator placeholder lambdas (`_ + 1`, `1 + _`, `_ * _`)
+  # whose parser desugaring introduces synthetic `$op_1` / `$op_2` parameter names.
+  defp resugar_operator_placeholder(
+         [{:param, _, "$op_1"}, {:param, _, "$op_2"}],
+         {:binary_op, op_meta, [{:variable, _, "$op_1"}, {:variable, _, "$op_2"}]},
+         _indent
+       ) do
+    {:ok, "_ #{operator_to_string(op_meta[:operator])} _"}
+  end
+
+  defp resugar_operator_placeholder(
+         [{:param, _, "$op_1"}],
+         {:binary_op, op_meta, [{:variable, _, "$op_1"}, right]},
+         indent
+       ) do
+    op = op_meta[:operator]
+    right_s = operand_str(right, indent, op_prec(op), :right)
+    {:ok, "_ #{operator_to_string(op)} #{right_s}"}
+  end
+
+  defp resugar_operator_placeholder(
+         [{:param, _, "$op_1"}],
+         {:binary_op, op_meta, [left, {:variable, _, "$op_1"}]},
+         indent
+       ) do
+    op = op_meta[:operator]
+    left_s = operand_str(left, indent, op_prec(op), :left)
+    {:ok, "#{left_s} #{operator_to_string(op)} _"}
+  end
+
+  defp resugar_operator_placeholder(_params, _body, _indent), do: :error
+
+  # Re-sugar Cure v0.40.0 destructuring parameters (`Some(x): Option(Int)`,
+  # `%[a, b]: Tuple(Int, Int)`) whose parser desugaring emits synthetic
+  # `$param_L_C` names paired with leading `let <pat> = $param_L_C` bindings.
+  defp resugar_destructuring_params(params, body) do
+    has_synthetic? =
+      Enum.any?(params, fn
+        {:param, _, "$" <> _} -> true
+        _ -> false
+      end)
+
+    if has_synthetic? do
+      {stmts, wrap_block?} =
+        case body do
+          [{:block, bmeta, stmts}] when is_list(stmts) -> {stmts, {:block, bmeta}}
+          stmts when is_list(stmts) -> {stmts, :list}
+          _ -> {[], :none}
+        end
+
+      {bindings, rest_stmts} = extract_synthetic_param_lets(stmts, %{})
+
+      new_params =
+        Enum.map(params, fn
+          {:param, pm, name} = param when is_binary(name) ->
+            case Map.fetch(bindings, name) do
+              {:ok, pat} -> {:param, Keyword.put(pm, :pattern, pat), name}
+              :error -> param
+            end
+
+          other ->
+            other
+        end)
+
+      new_body =
+        case {wrap_block?, rest_stmts} do
+          {{:block, _}, [single]} -> [single]
+          {{:block, bmeta}, remaining} -> [{:block, bmeta, remaining}]
+          {:list, remaining} -> remaining
+          {:none, _} -> body
+        end
+
+      {new_params, new_body}
+    else
+      {params, body}
+    end
+  end
+
+  defp extract_synthetic_param_lets(
+         [{:assignment, _am, [pattern, {:variable, _, "$" <> _ = name}]} | rest],
+         acc
+       ) do
+    extract_synthetic_param_lets(rest, Map.put(acc, name, pattern))
+  end
+
+  defp extract_synthetic_param_lets(rest, acc), do: {acc, rest}
+
+  # --- Modern Cure v0.37–v0.40 formatting helpers ------------------------
+
+  defp symbol_to_string(nil), do: ":nil"
+  defp symbol_to_string(value), do: ":#{value}"
+
+  defp escape_string(s) when is_binary(s) do
+    s
+    |> String.replace("\\", "\\\\")
+    |> String.replace("\"", "\\\"")
+    |> String.replace("\n", "\\n")
+    |> String.replace("\r", "\\r")
+    |> String.replace("\t", "\\t")
+  end
+
+  defp float_to_string(f) when is_float(f) do
+    short = :erlang.float_to_binary(f, [:short])
+
+    if String.contains?(short, ".") or String.contains?(short, "e") do
+      short
+    else
+      short <> ".0"
+    end
+  end
+
+  defp float_to_string(other), do: to_string(other)
+
+  defp char_to_string(c) when is_integer(c) do
+    case c do
+      ?\n -> "'\\n'"
+      ?\r -> "'\\r'"
+      ?\t -> "'\\t'"
+      ?\\ -> "'\\\\'"
+      ?' -> "'\\''"
+      0 -> "'\\0'"
+      _ -> "'#{<<c::utf8>>}'"
+    end
+  end
+
+  defp char_to_string(c) when is_binary(c), do: "'#{c}'"
+
+  defp operator_to_string(:rem), do: "%"
+  defp operator_to_string(op) when is_atom(op), do: Atom.to_string(op)
+  defp operator_to_string(op), do: to_string(op)
+
+  # Precedence table matching Cure's built-in fixity groups so round-tripping
+  # preserves grouping without over-parenthesizing.
+  defp op_prec(:|), do: {10, :right}
+  defp op_prec(:|>), do: {20, :left}
+  defp op_prec(:or), do: {30, :left}
+  defp op_prec(:and), do: {35, :left}
+  defp op_prec(op) when op in [:==, :!=, :<, :>, :<=, :>=], do: {40, :none}
+  defp op_prec(op) when op in [:.., :"..="], do: {45, :none}
+  defp op_prec(:<>), do: {50, :right}
+  defp op_prec(op) when op in [:+, :-], do: {60, :left}
+  defp op_prec(op) when op in [:*, :/, :rem, :%], do: {70, :left}
+  defp op_prec(_), do: :unknown
+
+  defp child_prec({:binary_op, meta, _}), do: op_prec(meta[:operator])
+  defp child_prec({:unary_op, _, _}), do: {90, :right}
+
+  defp child_prec({:function_call, meta, _}) when is_list(meta) do
+    if Keyword.get(meta, :pipe) == true, do: {20, :left}, else: :atom
+  end
+
+  defp child_prec({type, _, _})
+       when type in [:pattern_match, :pickup, :with_abs, :lambda, :assignment, :rewrite_expr],
+       do: :lowest
+
+  defp child_prec(_), do: :atom
+
+  defp operand_str(child, indent, parent, side) do
+    s = emit(child, indent)
+    if needs_parens?(child_prec(child), parent, side), do: "(#{s})", else: s
+  end
+
+  defp needs_parens?(:atom, _parent, _side), do: false
+  defp needs_parens?(:lowest, _parent, _side), do: true
+  defp needs_parens?(:unknown, _parent, _side), do: true
+  defp needs_parens?(_child, :unknown, _side), do: true
+
+  defp needs_parens?({c_prec, _c_assoc}, {p_prec, _p_assoc}, _side) when c_prec < p_prec, do: true
+
+  defp needs_parens?({c_prec, _c_assoc}, {p_prec, _p_assoc}, _side) when c_prec > p_prec,
+    do: false
+
+  defp needs_parens?({_c_prec, _}, {_p_prec, :left}, :right), do: true
+  defp needs_parens?({_c_prec, _}, {_p_prec, :right}, :left), do: true
+  defp needs_parens?({_c_prec, _}, {_p_prec, :none}, _side), do: true
+  defp needs_parens?(_, _, _), do: false
+
+  defp emit_call_name(name) when is_binary(name) do
+    if String.contains?(name, ".") do
+      name
+    else
+      quote_name(name)
+    end
+  end
+
+  defp emit_call_name(name), do: quote_name(name)
+
+  defp emit_call_args(args, indent, labels)
+       when is_list(labels) and length(labels) == length(args) do
+    args
+    |> Enum.zip(labels)
+    |> Enum.map_join(", ", fn
+      {arg, nil} -> emit_call_arg(arg, indent)
+      {arg, label} -> "#{label}: #{emit_call_arg(arg, indent)}"
+    end)
+  end
+
+  defp emit_call_args(args, indent, _labels) do
+    Enum.map_join(args, ", ", &emit_call_arg(&1, indent))
+  end
+
+  # A multiline block expression (`pickup`, `match`, `with`) passed directly as
+  # a call argument needs wrapping parens so Cure's indentation-sensitive parser
+  # can recover the arm block cleanly.
+  defp emit_call_arg({type, _, _} = arg, indent)
+       when type in [:pickup, :pattern_match, :with_abs] do
+    "(#{emit(arg, indent + 2)})"
+  end
+
+  defp emit_call_arg(arg, indent), do: emit(arg, indent)
+
+  defp emit_rhs(value, indent) do
+    if multiline_body?(value) do
+      inner = pad(indent + 2)
+      "\n#{inner}#{emit(value, indent + 2)}"
+    else
+      emit(value, indent)
+    end
+  end
+
+  defp emit_param({:param, pm, n}, indent) do
+    prefix =
+      case pm[:kind] do
+        :variadic -> "*"
+        :keyword_variadic -> "**"
+        _ -> ""
+      end
+
+    grade_prefix =
+      case pm[:grade] do
+        nil -> ""
+        grade -> "@#{grade} "
+      end
+
+    target =
+      case pm[:pattern] do
+        nil -> to_string(n)
+        pat -> emit(pat, indent)
+      end
+
+    type_str = if pm[:type], do: ": #{emit(pm[:type], indent)}", else: ""
+    default_str = if pm[:default], do: " = #{emit(pm[:default], indent)}", else: ""
+    rendered = "#{grade_prefix}#{prefix}#{target}#{type_str}#{default_str}"
+
+    if pm[:implicit], do: "{#{rendered}}", else: rendered
+  end
+
+  defp emit_param(other, indent), do: emit(other, indent)
+
+  defp emit_elif({:conditional, _meta, [cond_ast, then_ast, else_ast]}, indent) do
+    cond_str = emit(cond_ast, indent)
+    then_str = emit(then_ast, indent)
+
+    case else_ast do
+      nil -> "elif #{cond_str} then #{then_str}"
+      {:conditional, _, _} -> "elif #{cond_str} then #{then_str} #{emit_elif(else_ast, indent)}"
+      _ -> "elif #{cond_str} then #{then_str} else #{emit(else_ast, indent)}"
+    end
+  end
+
+  defp emit_ctor_function_type({:pi_type, meta, children}, indent)
+       when is_list(children) and length(children) >= 2 do
+    binders = meta[:binders] || []
+    {domains, [result]} = Enum.split(children, length(children) - 1)
+
+    domains =
+      binders
+      |> Enum.zip(domains)
+      |> Enum.map(fn
+        {nil, domain} -> emit(domain, indent)
+        {name, domain} -> "(#{name}: #{emit(domain, indent)})"
+      end)
+
+    Enum.join(domains ++ [emit(result, indent)], " -> ")
+  end
+
+  defp emit_ctor_function_type({:function_call, meta, children} = ftype, indent) do
+    if Keyword.get(meta, :function_type) == true and length(children) >= 2 do
+      {domains, [result]} = Enum.split(children, length(children) - 1)
+      domains = Enum.map(domains, &"(#{emit(&1, indent)})")
+      Enum.join(domains ++ [emit(result, indent)], " -> ")
+    else
+      emit(ftype, indent)
+    end
+  end
+
+  defp emit_ctor_function_type(other, indent), do: emit(other, indent)
+
+  defp emit_binder_domain(inner, indent) do
+    rendered = emit_ctor_function_type(inner, indent)
+
+    case inner do
+      {:pi_type, _, _} ->
+        "(#{rendered})"
+
+      {:function_call, fmeta, _} ->
+        if Keyword.get(fmeta, :function_type), do: "(#{rendered})", else: rendered
+
+      _ ->
+        rendered
+    end
+  end
+
+  defp emit_container_type_params(meta, indent) do
+    case {meta[:params], meta[:type_params]} do
+      {params, _} when is_list(params) and params != [] ->
+        "(#{Enum.map_join(params, ", ", &emit_type_param(&1, indent))})"
+
+      {_, type_params} when is_list(type_params) and type_params != [] ->
+        "(#{Enum.map_join(type_params, ", ", &emit_type_param(&1, indent))})"
+
+      _ ->
+        ""
+    end
+  end
+
+  defp emit_prefixed_lines(text, marker, indent) do
+    prefix = pad(indent)
+
+    text
+    |> String.trim_trailing("\n")
+    |> String.split("\n")
+    |> Enum.map_join("\n" <> prefix, fn
+      "" -> marker
+      line -> "#{marker} #{line}"
+    end)
+  end
+
+  defp emit_precedencegroup_list(_label, nil), do: nil
+  defp emit_precedencegroup_list(_label, []), do: nil
+
+  defp emit_precedencegroup_list(label, names) when is_list(names) do
+    "#{label}: #{Enum.map_join(names, ", ", &to_string/1)}"
+  end
+
+  defp maybe_prepend_decorators(result, nil, nil, _indent), do: result
+  defp maybe_prepend_decorators(result, nil, [], _indent), do: result
+
+  defp maybe_prepend_decorators(result, {m, f, a}, decorator, indent) when not is_nil(m) do
+    with_extern =
+      "@extern(#{emit_extern_ref(m)}, #{emit_extern_ref(f)}, #{a})\n#{pad(indent)}#{result}"
+
+    maybe_prepend_decorators(with_extern, nil, decorator, indent)
+  end
+
+  defp maybe_prepend_decorators(result, _extern, decorators, indent) when is_list(decorators) do
+    decorators
+    |> Enum.reverse()
+    |> Enum.reduce(result, fn dec, acc ->
+      maybe_prepend_decorators(acc, nil, dec, indent)
+    end)
+  end
+
+  defp maybe_prepend_decorators(result, _extern, {:decorator, dm, args}, indent) do
+    dec_name = dm[:name]
+
+    args_str =
+      case args do
+        [{:literal, lm, bval}] when is_list(lm) ->
+          if Keyword.get(lm, :subtype) == :boolean do
+            " #{bval}"
+          else
+            "(#{emit(hd(args), indent)})"
+          end
+
+        [] ->
+          ""
+
+        _ ->
+          "(#{Enum.map_join(args, ", ", &emit(&1, indent))})"
+      end
+
+    "@#{dec_name}#{args_str}\n#{pad(indent)}#{result}"
+  end
+
+  defp maybe_prepend_decorators(result, _extern, {:property, dm, _val}, indent) do
+    "@#{dm[:name]}\n#{pad(indent)}#{result}"
+  end
+
+  defp maybe_prepend_decorators(result, _, _, _indent), do: result
+
+  defp emit_extern_ref(ref) when is_atom(ref) do
+    str = Atom.to_string(ref)
+    if Regex.match?(~r/\A[A-Z]/, str), do: str, else: ":#{str}"
+  end
+
+  defp emit_extern_ref(ref), do: to_string(ref)
+
+  defp emit_tactic_tokens(tokens, indent) do
+    {pieces, _prev} =
+      Enum.reduce(tokens, {[], nil}, fn token, {pieces, prev} ->
+        type = Map.get(token, :type)
+
+        case type do
+          t when t in [:indent, :dedent, :eof] ->
+            {pieces, prev}
+
+          :newline ->
+            {pieces ++ ["\n"], :newline}
+
+          _ ->
+            sep =
+              cond do
+                prev == nil -> ""
+                prev == :newline -> pad(indent + 2)
+                type in [:rparen, :rbracket, :rbrace, :comma, :dot] -> ""
+                prev in [:lparen, :lbracket, :lbrace, :dot] -> ""
+                type == :lparen and prev == :identifier -> ""
+                true -> " "
+              end
+
+            text = Map.get(token, :lexeme) || to_string(Map.get(token, :value, ""))
+            {pieces ++ [sep, text], type}
+        end
+      end)
+
+    Enum.join(pieces)
+  end
+
+  # --- Macro rule & syntax family helpers --------------------------------
+
+  defp emit_rule_segments_suffix(nil), do: ""
+  defp emit_rule_segments_suffix([]), do: ""
+
+  defp emit_rule_segments_suffix(segments) when is_list(segments) do
+    case emit_macro_segments(segments) do
+      "" -> ""
+      str -> " " <> str
+    end
+  end
+
+  defp emit_macro_segments(segments) when is_list(segments) do
+    Enum.map_join(segments, " ", &emit_macro_segment/1)
+  end
+
+  defp emit_macro_segment({:lit, word}), do: word
+
+  defp emit_macro_segment({:hole, %{name: name, kind: kind}}) when is_binary(kind) and kind != "",
+    do: "<#{name}: #{kind}>"
+
+  defp emit_macro_segment({:hole, %{name: name}}), do: "<#{name}>"
+  defp emit_macro_segment({:hole, name}) when is_binary(name), do: "<#{name}>"
+
+  defp emit_macro_segment({kind, %{name: name, kind: hkind}})
+       when kind in [:code_hole, :raw_hole, :declarations_hole] and is_binary(hkind) and
+              hkind != "" do
+    "<#{name}: #{hkind}>"
+  end
+
+  defp emit_macro_segment({kind, %{name: name}})
+       when kind in [:code_hole, :raw_hole, :declarations_hole],
+       do: "<#{name}>"
+
+  defp emit_macro_segment({:repeat, seg}), do: "#{emit_macro_segment(seg)}*"
+  defp emit_macro_segment({:optional, segs}), do: "[#{emit_macro_segments(segs)}]"
+  defp emit_macro_segment(other), do: inspect(other)
+
+  defp emit_production_decl_segments(segments) when is_list(segments) do
+    Enum.map_join(segments, " ", &emit_macro_segment/1)
+  end
+
+  defp emit_family_field_decl(%{name: name, shape: shape} = field) do
+    prefix =
+      case Map.get(field, :cardinality, :required) do
+        :optional -> "optional "
+        :repeated -> "repeated "
+        :one_or_more -> "one_or_more "
+        _ -> ""
+      end
+
+    obligations =
+      field
+      |> Map.get(:obligations, [])
+      |> Enum.map_join("", fn %{interface: iface, capture: cap} ->
+        " where #{iface}(#{cap})"
+      end)
+
+    "#{prefix}#{name} #{shape}#{obligations}"
+  end
+
+  defp emit_family_field_decl(other), do: inspect(other)
+
+  # --- Lossless `:computed_use` rendering from `:distilled_segments` -----
+
+  defp emit_distilled_computed_use(keyword, segments, args, indent) do
+    inner_pad = pad(indent + 2)
+    {rendered, _leftover} = emit_distilled_segments(segments, args, indent, inner_pad)
+    keyword <> Enum.join(rendered, "")
+  end
+
+  defp emit_distilled_segments(segments, args, indent, inner_pad) do
+    Enum.reduce(segments, {[], args}, fn segment, {acc, remaining} ->
+      {piece, rest} = emit_distilled_segment(segment, remaining, indent, inner_pad)
+      {acc ++ [piece], rest}
+    end)
+  end
+
+  defp emit_distilled_segment({:lit, word}, args, _indent, _inner_pad), do: {" " <> word, args}
+
+  defp emit_distilled_segment({:hole, %{kind: "ModuleName"}}, [arg | rest], indent, _inner_pad) do
+    name =
+      case arg do
+        {:literal, _, atom} when is_atom(atom) -> Atom.to_string(atom)
+        other -> emit(other, indent)
+      end
+
+    {" " <> name, rest}
+  end
+
+  defp emit_distilled_segment({:hole, _}, [arg | rest], indent, _inner_pad),
+    do: {" " <> emit(arg, indent), rest}
+
+  defp emit_distilled_segment(
+         {:family, %{fields: fields}},
+         [{:family_input, _meta, values} | rest],
+         indent,
+         inner_pad
+       ) do
+    rendered =
+      fields
+      |> Enum.zip(values)
+      |> Enum.flat_map(fn {field, value} ->
+        emit_distilled_family_capture(field, value, indent, inner_pad)
+      end)
+      |> Enum.join("")
+
+    {rendered, rest}
+  end
+
+  defp emit_distilled_segment({kind, %{delimiter: "dedent"}}, [arg | rest], indent, inner_pad)
+       when kind in [:code_hole, :raw_hole, :declarations_hole] do
+    {"\n" <> inner_pad <> emit(arg, indent + 2), rest}
+  end
+
+  defp emit_distilled_segment({kind, _}, [arg | rest], indent, _inner_pad)
+       when kind in [:code_hole, :raw_hole, :declarations_hole] do
+    {" " <> emit(arg, indent), rest}
+  end
+
+  defp emit_distilled_segment(_seg, args, _indent, _inner_pad), do: {"", args}
+
+  defp emit_distilled_family_capture(
+         %{name: name, cardinality: :optional},
+         {:family_option, meta, values},
+         indent,
+         inner_pad
+       ) do
+    if Keyword.get(meta, :present, false) do
+      Enum.flat_map(values, fn value ->
+        ["\n#{inner_pad}#{name}" | emit_distilled_capture_value(value, indent, inner_pad)]
+      end)
+    else
+      []
+    end
+  end
+
+  defp emit_distilled_family_capture(
+         %{grammar: %{productions: productions, fields: grammar_fields}},
+         {:family_input, _meta, values},
+         indent,
+         inner_pad
+       ) do
+    bindings = Map.new(Enum.zip(Enum.map(grammar_fields, & &1.name), values))
+    production = select_distilled_production(productions, bindings)
+    head = emit_distilled_production(production.segments, bindings, indent)
+
+    nested =
+      grammar_fields
+      |> Enum.reject(&(&1.name in production.fields))
+      |> Enum.flat_map(fn field ->
+        emit_distilled_family_capture(
+          field,
+          Map.get(bindings, field.name),
+          indent + 2,
+          inner_pad <> "  "
+        )
+      end)
+      |> Enum.join("")
+
+    ["\n#{inner_pad}#{head}#{nested}"]
+  end
+
+  defp emit_distilled_family_capture(%{cardinality: card} = field, values, indent, inner_pad)
+       when card in [:repeated, :one_or_more] and is_list(values) do
+    Enum.flat_map(values, &emit_distilled_family_capture(field, &1, indent, inner_pad))
+  end
+
+  defp emit_distilled_family_capture(%{name: name}, value, indent, inner_pad) do
+    ["\n#{inner_pad}#{name}" | emit_distilled_capture_value(value, indent, inner_pad)]
+  end
+
+  defp emit_distilled_capture_value({:case_block, _meta, arms}, indent, inner_pad) do
+    body_pad = inner_pad <> "  "
+    ["\n", body_pad, Enum.map_join(arms, "\n#{body_pad}", &emit(&1, indent + 4))]
+  end
+
+  defp emit_distilled_capture_value({:declarations_block, _meta, decls}, indent, inner_pad)
+       when is_list(decls) do
+    body_pad = inner_pad <> "  "
+    ["\n", body_pad, Enum.map_join(decls, "\n#{body_pad}", &emit(&1, indent + 4))]
+  end
+
+  defp emit_distilled_capture_value({:block, _meta, stmts}, indent, inner_pad)
+       when is_list(stmts) and length(stmts) > 1 do
+    body_pad = inner_pad <> "  "
+    ["\n", body_pad, Enum.map_join(stmts, "\n#{body_pad}", &emit(&1, indent + 4))]
+  end
+
+  defp emit_distilled_capture_value(value, indent, inner_pad) do
+    if multiline_body?(value) do
+      body_pad = inner_pad <> "  "
+      ["\n", body_pad, emit(value, indent + 4)]
+    else
+      [" ", emit(value, indent + 2)]
+    end
+  end
+
+  defp select_distilled_production(productions, bindings) do
+    participating = productions |> Enum.flat_map(& &1.fields) |> MapSet.new()
+
+    Enum.find(productions, List.first(productions), fn production ->
+      Enum.all?(participating, fn name ->
+        case Map.get(bindings, name) do
+          {:family_option, meta, _} when is_list(meta) ->
+            Keyword.get(meta, :present, false) == name in production.fields
+
+          _ ->
+            name in production.fields
+        end
+      end)
+    end)
+  end
+
+  defp emit_distilled_production(segments, bindings, indent) do
+    {pieces, _prev} =
+      segments
+      |> Enum.with_index()
+      |> Enum.map_reduce(nil, fn {segment, idx}, prev ->
+        text =
+          case segment do
+            {:lit, word} ->
+              word
+
+            {:hole, %{name: name}} ->
+              emit_distilled_production_value(Map.fetch!(bindings, name), indent)
+          end
+
+        sep =
+          cond do
+            prev == nil -> ""
+            compact_distilled_boundary?(prev, segment, idx) -> ""
+            true -> " "
+          end
+
+        {sep <> text, segment}
+      end)
+
+    Enum.join(pieces)
+  end
+
+  defp emit_distilled_production_value(values, indent) when is_list(values) do
+    Enum.map_join(values, ", ", &emit_distilled_production_value(&1, indent))
+  end
+
+  defp emit_distilled_production_value({:family_option, _meta, [value]}, indent) do
+    emit_distilled_production_value(value, indent)
+  end
+
+  defp emit_distilled_production_value({:literal, meta, atom}, indent) when is_atom(atom) do
+    if Keyword.get(meta, :subtype) == :symbol and Regex.match?(~r/\A[A-Z]/, Atom.to_string(atom)) do
+      Atom.to_string(atom)
+    else
+      emit({:literal, meta, atom}, indent)
+    end
+  end
+
+  defp emit_distilled_production_value(value, indent), do: emit(value, indent)
+
+  defp compact_distilled_boundary?({:lit, "-"}, {:lit, "-"}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, "-"}, {:lit, "->"}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, "-"}, {:hole, _}, _idx), do: true
+  defp compact_distilled_boundary?({:hole, _}, {:lit, "-"}, _idx), do: true
+  defp compact_distilled_boundary?({:hole, _}, {:lit, "("}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, "("}, _, _idx), do: true
+  defp compact_distilled_boundary?(_, {:lit, ")"}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, ")"}, {:lit, "-"}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, ")"}, {:lit, "->"}, _idx), do: true
+  defp compact_distilled_boundary?(_, {:lit, ","}, _idx), do: true
+  defp compact_distilled_boundary?(_, {:lit, ":"}, _idx), do: true
+  defp compact_distilled_boundary?({:lit, ":"}, _, _idx), do: true
+  defp compact_distilled_boundary?(_, _, _idx), do: false
 end
