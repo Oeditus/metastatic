@@ -1,9 +1,9 @@
 defmodule Metastatic.Adapters.DartTest do
   use ExUnit.Case, async: true
 
-  alias Metastatic.{AST, Builder, Languages, Validator}
   alias Metastatic.Adapters.Dart
-  alias Metastatic.Adapters.Dart.{FromMeta, Subprocess, ToMeta}
+  alias Metastatic.Adapters.Dart.{Flutter, FromMeta, Subprocess, ToMeta}
+  alias Metastatic.{AST, Builder, Languages, Languages.Builtin, Validator}
 
   @moduletag timeout: 180_000
   unless Subprocess.available?(), do: @moduletag(skip: "Dart SDK or prebuilt bridge required")
@@ -21,7 +21,7 @@ defmodule Metastatic.Adapters.DartTest do
     end
 
     test "is flagged experimental because its toolchain is not part of OTP" do
-      assert :dart in Metastatic.Languages.Builtin.experimental_languages()
+      assert :dart in Builtin.experimental_languages()
     end
   end
 
@@ -537,19 +537,19 @@ defmodule Metastatic.Adapters.DartTest do
       ast =
         {:container, [container_type: :class, name: "MyApp", parent: "StatelessWidget"], []}
 
-      assert {:ok, :stateless_widget} = Metastatic.Adapters.Dart.Flutter.widget_kind(ast)
+      assert {:ok, :stateless_widget} = Flutter.widget_kind(ast)
     end
 
     test "classifies a StatefulWidget" do
       ast =
         {:container, [container_type: :class, name: "CounterPage", parent: "StatefulWidget"], []}
 
-      assert {:ok, :stateful_widget} = Metastatic.Adapters.Dart.Flutter.widget_kind(ast)
+      assert {:ok, :stateful_widget} = Flutter.widget_kind(ast)
     end
 
     test "does not classify a plain class as a widget" do
       ast = {:container, [container_type: :class, name: "Point", parent: nil], []}
-      assert :not_a_widget = Metastatic.Adapters.Dart.Flutter.widget_kind(ast)
+      assert :not_a_widget = Flutter.widget_kind(ast)
     end
 
     test "classifies a parsed Flutter fixture" do
@@ -557,7 +557,7 @@ defmodule Metastatic.Adapters.DartTest do
       {:ok, native} = Dart.parse(source)
       {:ok, meta, _} = Dart.to_meta(native)
 
-      widgets = Metastatic.Adapters.Dart.Flutter.widgets(meta)
+      widgets = Flutter.widgets(meta)
       names = Enum.map(widgets, fn {:container, m, _} -> Keyword.get(m, :name) end)
 
       assert "MyApp" in names
