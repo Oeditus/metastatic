@@ -213,5 +213,40 @@ defmodule Metastatic.Adapter.BridgeTest do
                  {:error, "build boom"}
                end)
     end
+
+    test "fetch_or_build_file caches a non-executable artefact" do
+      unique = "bridge_cache_file_#{System.unique_integer([:positive])}"
+      counter = :counters.new(1, [])
+
+      # A kernel snapshot is read by a toolchain, not executed, so the build
+      # writes it without an execute bit. That is exactly the case
+      # `fetch_or_build/4` treats as a cache miss and rebuilds every time.
+      build_fn = fn tmp ->
+        :counters.add(counter, 1, 1)
+        File.write!(tmp, "compiled artefact")
+        :ok
+      end
+
+      assert {:ok, path1} = Cache.fetch_or_build_file(:test_bridge, "demo.dill", unique, build_fn)
+      refute Cache.executable_file?(path1)
+      assert Cache.regular_file?(path1)
+
+      assert {:ok, ^path1} =
+               Cache.fetch_or_build_file(:test_bridge, "demo.dill", unique, build_fn)
+
+      assert :counters.get(counter, 1) == 1
+
+      File.rm_rf!(Path.dirname(path1))
+    end
+
+    test "fetch_or_build_file still rejects a failed build" do
+      unique = "bridge_cache_file_fail_#{System.unique_integer([:positive])}"
+
+      assert {:error, "build boom"} =
+               Cache.fetch_or_build_file(:test_bridge, "broken.dill", unique, fn tmp ->
+                 File.write!(tmp, "partial")
+                 {:error, "build boom"}
+               end)
+    end
   end
 end

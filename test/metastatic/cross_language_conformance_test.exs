@@ -46,7 +46,8 @@ defmodule Metastatic.CrossLanguageConformanceTest do
        :cure,
        :haskell,
        :agda,
-       :march
+       :march,
+       :dart
      ]},
     {"3 * 4",
      [
@@ -61,7 +62,8 @@ defmodule Metastatic.CrossLanguageConformanceTest do
        :cure,
        :haskell,
        :agda,
-       :march
+       :march,
+       :dart
      ]},
     {"10 - 7",
      [
@@ -76,7 +78,8 @@ defmodule Metastatic.CrossLanguageConformanceTest do
        :cure,
        :haskell,
        :agda,
-       :march
+       :march,
+       :dart
      ]},
     {"8 / 2",
      [
@@ -91,7 +94,8 @@ defmodule Metastatic.CrossLanguageConformanceTest do
        :cure,
        :haskell,
        :agda,
-       :march
+       :march,
+       :dart
      ]},
     {"foo(1, 2)", [:python, :elixir, :erlang, :ruby, :javascript, :typescript, :rust, :go]},
     {"[1, 2, 3]", [:python, :elixir, :erlang, :ruby, :javascript, :typescript]},

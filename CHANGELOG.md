@@ -1,5 +1,35 @@
 ## v0.48.0
 
+### Added — Dart adapter
+
+- **Dart language adapter** (`Metastatic.Adapters.Dart`) with a
+  `package:analyzer` subprocess bridge (`priv/parsers/dart/`). Source parses to
+  a flat tagged M1 JSON tree; reified trees are printed back by a genuine
+  recursive printer and normalised with `package:dart_style`, so edits
+  propagate rather than replaying the original file.
+  - Covers classes, mixins, enums, extensions, functions, closures,
+    collections, `try`/`catch`/`finally`, `switch`/`case` and Flutter widget
+    trees. Constructs with no portable analogue keep their native M1 payload
+    under `:language_specific`.
+  - `Metastatic.Adapters.Dart.Flutter` classifies `StatelessWidget`,
+    `StatefulWidget`, `State` and the inherited/render-object widget bases, so
+    analysis can tell a widget class from a plain class.
+  - Registered as experimental (`@default_experimental`) because the bridge
+    needs the Dart SDK and the `analyzer`/`dart_style` packages; a missing
+    toolchain degrades to `{:error, reason}` rather than raising or hanging.
+  - The bridge is compiled once to a kernel snapshot in the user cache
+    (`metastatic/dart`, keyed by the SDK path and source contents) and run
+    from there. `dart run` recompiles `package:analyzer` on every invocation
+    (about seven seconds per parse); the snapshot runs in about 0.2 seconds.
+  - Added to the cross-language conformance matrix for arithmetic snippets.
+
+### Added — `Bridge.Cache.fetch_or_build_file/4`
+
+- **`Metastatic.Adapter.Bridge.Cache.fetch_or_build_file/4`** caches a build
+  artefact that is *read* rather than executed. `fetch_or_build/4` requires an
+  execute bit, which is right for a compiled binary but wrong for a data file
+  such as a Dart kernel snapshot: the presence check failed every time and the
+  artefact was rebuilt on each call.
 ### Changed — Cure adapter (v0.40.0 alignment)
 
 - **`Metastatic.Adapters.Cure.ToMeta`** — updated to align with Cure v0.40.0:

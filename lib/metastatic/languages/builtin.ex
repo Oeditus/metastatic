@@ -63,13 +63,16 @@ defmodule Metastatic.Languages.Builtin do
   # modules) so that discovery stays purely name-driven.
   @excluded [:english, :spanish]
 
-  # Languages whose adapters require non-OTP toolchains (GHC/Agda/LFE).
+  # Languages whose adapters require non-OTP toolchains (GHC/Agda/LFE/Dart).
   # They remain usable but are advertised as experimental.
   #
   # `:lfe` is here because LFE's reader/compiler (`lfe_scan`, `lfe_io`,
   # `lfe_comp`) are not part of OTP. The development/test dependency makes
   # them available in CI, but host applications still provide LFE themselves.
-  @default_experimental [:agda, :haskell, :lfe]
+  #
+  # `:dart` is here because the bridge needs the Dart SDK (`dart` on PATH) and
+  # the `analyzer`/`dart_style` packages from the pub cache.
+  @default_experimental [:agda, :dart, :haskell, :lfe]
 
   # Languages that describe documents rather than executable code. They are
   # fully parseable and analyzable, but carry no callable entities.

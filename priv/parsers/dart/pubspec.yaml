@@ -1,0 +1,13 @@
+name: metastatic_dart_parser
+description: >-
+  Dart AST bridge for Metastatic. Parses Dart source into the language-neutral
+  M1 JSON tree and reifies that tree back to dart_style-formatted source.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  analyzer: ^14.0.0
+  dart_style: ^3.0.0

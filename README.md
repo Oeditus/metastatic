@@ -26,7 +26,7 @@ Parse once, use everywhere. A universal meta-model for program syntax that enabl
 **What Metastatic Provides:**
 - MetaAST meta-model (M2 level) with three layers
 - Natural Language MetaAST (NL-MetaAST) for prose and documentation analysis (see [METAST_NL_SPEC.md](METAST_NL_SPEC.md))
-- Language adapters (Agda, C++, Cure, Elixir, Erlang, Go, Haskell, Java, JavaScript, LFE, March, Markdown, Python, Ruby, Rust, SQL, TypeScript; English and Spanish for prose)
+- Language adapters (Agda, C++, Cure, Dart, Elixir, Erlang, Go, Haskell, Java, JavaScript, LFE, March, Markdown, Python, Ruby, Rust, SQL, TypeScript; English and Spanish for prose)
 - Parsing, transformation, and unparsing infrastructure
 - Cross-language semantic equivalence validation
 - Semantic enrichment (OpKind metadata for code; voice, hedging, and readability for prose)
@@ -126,8 +126,51 @@ go -C priv/parsers/go build -o /your/bin/metastatic-go-parser .
 `Metastatic.Adapters.Go.Subprocess.format/1` formats source directly, and
 `selftest/0` checks the parser/printer protocol on the selected executable.
 
-#### C++
+#### Dart
 
+The Dart adapter uses `package:analyzer`'s `parseString/1` to parse and
+`package:dart_style` to normalise reified output, both from a subprocess
+bridge. Install the **Dart SDK** (`dart` on PATH, 3.6 or newer), or provide a
+prebuilt `metastatic-dart-bridge` executable. The bridge's dependencies
+(`analyzer`, `dart_style`) are resolved from the Dart pub cache.
+
+On first use the adapter compiles the bundled bridge to a kernel snapshot in
+the user's cache directory (`metastatic/dart` under the platform user-cache
+root); subsequent calls reuse the snapshot until the sources change. The
+snapshot is a data file the `dart` VM reads, not an executable, so the cache
+checks for a regular file rather than an execute bit. The installed package
+can be read-only, but the cache directory must be writable when compiling
+from source.
+
+Compiling once matters here: `dart run` recompiles `package:analyzer` on every
+invocation (about seven seconds per parse), while the snapshot runs in about
+0.2 seconds.
+
+Complete Dart files and bare expressions are accepted. Flutter source is Dart
+source, so widget trees parse and round-trip unchanged;
+`Metastatic.Adapters.Dart.Flutter` additionally classifies
+`StatelessWidget`/`StatefulWidget`/`State` class shapes.
+
+```elixir
+{:ok, doc} = Metastatic.Builder.from_source("var x = 1 + 2;", :dart)
+{:ok, source} = Metastatic.Builder.to_source(doc)
+
+# File extensions select the adapter automatically.
+{:ok, doc} = Metastatic.Builder.from_file("main.dart")
+```
+
+For a deployment without a Dart toolchain, prebuild the snapshot before
+deploying:
+
+```bash
+cd priv/parsers/dart
+dart compile kernel bin/bridge.dart -o /your/bin/metastatic-dart-bridge.dill
+```
+
+`Metastatic.Adapters.Dart.Subprocess.selftest/0` checks the parser/printer
+protocol on the selected bridge.
+
+#### C++
 The C++ adapter uses [libclang](https://clang.llvm.org/doxygen/group__CINDEX.html)
 via a compiled C++ bridge; it needs LLVM/Clang development headers at build
 time. On first use the adapter builds the bundled sources with Make; subsequent
@@ -435,6 +478,7 @@ The same pipeline is available through the generic API:
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **C++** | `Metastatic.Adapters.Cpp` | `.cpp`, `.cxx`, `.cc`, `.hpp`, `.hxx`, `.ipp`, `.hh`, `.h` | `libclang` via compiled C++ Subprocess bridge (`priv/parsers/cpp/main.cpp`). Auto-builds with Make + LLVM headers. Parallel multi-file processing (`-j`). Automatic header dependency resolution for standalone `.hpp` files. | **>95%** | Classes, structs, unions, namespaces, templates (partial specialisation), C++17/20/23 (concepts, `requires`, constexpr if, structured bindings, ranges), lambdas, exceptions, operator overloading | **Superb (9.5/10)** |
 | **Cure** | `Metastatic.Adapters.Cure` | `.cure` | In-process BEAM (`Cure.Compiler.Lexer`/`Parser`) with CLI Subprocess fallback. Zero IPC overhead when linked. | **>99%** | Native MetaAST architecture, OTP actors, FSMs, binary segments, proof containers | **Superb (10/10)** |
+| **Dart** | `Metastatic.Adapters.Dart` | `.dart` | Dart `package:analyzer` (`parseString`) via Subprocess bridge (`priv/parsers/dart/bin/bridge.dart`); reified trees printed back and normalised with `package:dart_style`. Flutter source is Dart source, so widgets parse and round-trip unchanged; `Metastatic.Adapters.Dart.Flutter` classifies `StatelessWidget`/`StatefulWidget`/`State` class shapes. | **>95%** | Classes, mixins, enums, extensions, functions, closures, collections, `try`/`catch`/`finally`, `switch`/`case`, Flutter widget trees | **Superb (9.5/10)** |
 | **Elixir** | `Metastatic.Adapters.Elixir` | `.ex`, `.exs` | Native BEAM (`Code.string_to_quoted/2` & `Macro.to_string/1`). Zero IPC overhead. | **>98%** | `Ecto.Repo`, `Req`, `HTTPoison`, `Finch`, `Tesla`, `Cachex`, `Guardian`, `Oban` | **Superb (10/10)** |
 | **Erlang** | `Metastatic.Adapters.Erlang` | `.erl`, `.hrl` | Native BEAM (`:erl_scan`, `:erl_parse`, `:erl_prettypr`). Zero IPC overhead. | **>98%** | OTP `gen_server`, `supervisor`, `Mnesia`, `:httpc`, `:file`, `:filename` | **Superb (10/10)** |
 | **March** | `Metastatic.Adapters.March` | `.march`, `.mch` | Native OCaml parser/unparser via Dune Subprocess JSON bridge (`priv/parsers/march`). | **>96%** | March modules, actors, handlers, state management | **Superb (9.5/10)** |

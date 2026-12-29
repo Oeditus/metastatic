@@ -43,6 +43,10 @@ metastatic-*.tar
 /priv/parsers/gleam/target/
 /priv/parsers/cpp/bin/
 
+# Dart parser pub resolution artefacts (`dart pub get` output). The bridge's
+# dependencies are resolved from the pub cache at runtime, so this is
+# generated state, not source.
+/priv/parsers/dart/.dart_tool/
 # Haskell parser artifacts
 *.hi
 *.o

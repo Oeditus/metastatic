@@ -30,6 +30,7 @@ defmodule Metastatic.LanguagesTest do
         :agda,
         :cpp,
         :cure,
+        :dart,
         :elixir,
         :erlang,
         :go,

@@ -107,7 +107,11 @@ defmodule Metastatic.MixProject do
         priv/parsers/agda/Parser.hs
         priv/parsers/cpp/Makefile
         priv/parsers/cpp/main.cpp
-        priv/parsers/english/parser.js
+        priv/parsers/dart/pubspec.yaml
+        priv/parsers/dart/pubspec.lock
+        priv/parsers/dart/bin
+        priv/parsers/dart/lib
+        priv/parsers/dart/README.md
         priv/parsers/go/go.mod
         priv/parsers/go/*.go
         priv/parsers/haskell/Parser.hs
@@ -265,6 +269,11 @@ defmodule Metastatic.MixProject do
         Metastatic.Adapters.Cure.FromMeta,
         Metastatic.Adapters.Cure.Subprocess,
         Metastatic.Adapters.Cure.ToMeta,
+        Metastatic.Adapters.Dart,
+        Metastatic.Adapters.Dart.Flutter,
+        Metastatic.Adapters.Dart.FromMeta,
+        Metastatic.Adapters.Dart.Subprocess,
+        Metastatic.Adapters.Dart.ToMeta,
         Metastatic.Adapters.Elixir,
         Metastatic.Adapters.Elixir.FromMeta,
         Metastatic.Adapters.Elixir.MacroExpander,

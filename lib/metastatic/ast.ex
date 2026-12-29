@@ -204,6 +204,25 @@ defmodule Metastatic.AST do
         literal nodes.
     The body is always `[]`.
 
+  ## Mixin / Extension Extensions (Dart)
+
+  Two container_type values were added for Dart, which has constructs with no
+  portable analogue in the original container set:
+
+  - **`container_type: :mixin`** -- a Dart `mixin` declaration. Shape
+    `{:container, [container_type: :mixin, name: ...], body}`. A mixin is a
+    reusable behaviour that can be `with`-applied to a class; it is close to
+    `:trait` but is a distinct declaration form, so it keeps its own type
+    rather than being conflated with traits.
+
+  - **`container_type: :extension`** -- a Dart `extension` declaration. Shape
+    `{:container, [container_type: :extension, name: ...], body}`. An
+    extension adds members to an existing type; it declares no new type of
+    its own, which is why it is not a `:class`.
+
+  Both carry the usual container metadata (`:name`, optional `:parent`) and
+  have a body of member declarations.
+
   ## Bitstring / Comment Extensions (Cure v0.20.0)
 
   Two M2.1 Core additions were back-ported from Cure v0.20.0 -- "The
@@ -415,6 +434,8 @@ defmodule Metastatic.AST do
           | :actor
           | :supervisor
           | :app
+          | :mixin
+          | :extension
 
   @typedoc """
   Visibility modifier.
@@ -602,7 +623,9 @@ defmodule Metastatic.AST do
     :fsm,
     :actor,
     :supervisor,
-    :app
+    :app,
+    :mixin,
+    :extension
   ]
 
   # ----- Accessors -----
