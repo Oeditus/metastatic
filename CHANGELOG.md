@@ -1,3 +1,14 @@
+## v0.48.1
+
+### Fixed — Cure adapter
+
+- **`Metastatic.Adapters.Cure.ToMeta.ensure_cure_compiler/0`** — serialise
+  concurrent first-time Cure compiler discovery and escript beam loading with
+  `:global.trans/2`, and gate the lock-free fast path on a `:persistent_term`
+  readiness flag set only after all `Cure.*` beams finish loading. Prevents
+  concurrent async callers from observing a half-loaded escript (such as
+  `Cure.Compiler.Lexer` loaded before `Cure.Edition`).
+
 ## v0.48.0
 
 ### Added — Dart adapter

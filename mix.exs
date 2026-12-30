@@ -2,7 +2,7 @@ defmodule Metastatic.MixProject do
   use Mix.Project
 
   @app :metastatic
-  @version "0.48.0"
+  @version "0.48.1"
   @source_url "https://github.com/Oeditus/metastatic"
 
   def project do
