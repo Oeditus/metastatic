@@ -175,6 +175,8 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   # AST.
   @macro_rule_token_keys [:tactic_body_tokens]
 
+  @cure_ready_key {__MODULE__, :cure_compiler_ready}
+
   @doc """
   Return `true` if the Cure compiler is available at runtime.
   """
@@ -187,26 +189,55 @@ defmodule Metastatic.Adapters.Cure.ToMeta do
   Ensure Cure compiler modules are loaded into the VM.
   Attempts dynamic discovery of Cure ebin directories or escript/executable
   if Cure is not already loaded.
+
+  Concurrent first-time callers are serialised via `:global.trans/2` so that
+  no caller observes a half-loaded Cure escript (for example `Cure.Compiler.Lexer`
+  loaded before `Cure.Edition` has finished loading).
   """
   @spec ensure_cure_compiler() :: :ok | {:error, :cure_not_available}
   def ensure_cure_compiler do
-    cond do
-      cure_loaded?() ->
-        :ok
+    if :persistent_term.get(@cure_ready_key, false) and cure_loaded?() do
+      :ok
+    else
+      case :global.trans({{__MODULE__, :ensure_cure_compiler}, self()}, fn ->
+             do_ensure_cure_compiler()
+           end) do
+        :ok -> :ok
+        _ -> {:error, :cure_not_available}
+      end
+    end
+  end
 
-      try_load_ebin_paths() ->
-        :ok
+  defp do_ensure_cure_compiler do
+    loaded? =
+      cond do
+        :persistent_term.get(@cure_ready_key, false) and cure_loaded?() ->
+          true
 
-      try_load_from_cure_executable() ->
-        :ok
+        cure_loaded?() ->
+          true
 
-      true ->
-        {:error, :cure_not_available}
+        try_load_ebin_paths() ->
+          true
+
+        try_load_from_cure_executable() ->
+          true
+
+        true ->
+          false
+      end
+
+    if loaded? do
+      :persistent_term.put(@cure_ready_key, true)
+      :ok
+    else
+      {:error, :cure_not_available}
     end
   end
 
   defp cure_loaded? do
-    :code.is_loaded(Cure.Compiler.Lexer) != false or
+    (:code.is_loaded(Cure.Compiler.Lexer) != false and
+       :code.is_loaded(Cure.Compiler.Parser) != false) or
       (match?({:module, _}, Code.ensure_compiled(Cure.Compiler.Lexer)) and
          match?({:module, _}, Code.ensure_compiled(Cure.Compiler.Parser)))
   end

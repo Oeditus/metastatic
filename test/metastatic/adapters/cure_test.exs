@@ -169,6 +169,23 @@ defmodule Metastatic.Adapters.CureTest do
     test "ignores entries that are not beam files" do
       assert [] = ToMeta.load_beams([{~c"cure/priv/std/option.cure", "mod Option"}])
     end
+
+    test "serialises concurrent ensure_cure_compiler/0 and parse/1 calls" do
+      if ToMeta.available?() do
+        results =
+          1..8
+          |> Task.async_stream(
+            fn _ ->
+              assert :ok = ToMeta.ensure_cure_compiler()
+              Cure.parse("1 + 2")
+            end,
+            max_concurrency: 8
+          )
+          |> Enum.to_list()
+
+        assert Enum.all?(results, &match?({:ok, {:ok, _}}, &1))
+      end
+    end
   end
 
   describe "Cure.FromMeta bin_segment / bytes rendering" do
