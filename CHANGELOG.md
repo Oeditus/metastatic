@@ -1,4 +1,4 @@
-## v0.48.3
+## v0.49.0
 
 ### Changed — MetaAST consolidation & adapter alignment
 
