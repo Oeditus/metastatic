@@ -1462,16 +1462,15 @@ defmodule Metastatic.Adapters.PythonTest do
       assert Keyword.get(meta, :language) == :python
     end
 
-    test "preserves await expression as language_specific" do
+    test "transforms await expression to async_operation" do
       source = "await coro()"
 
       assert {:ok, ast} = Python.parse(source)
       assert {:ok, meta_ast, _metadata} = Python.to_meta(ast)
 
-      assert {:language_specific, meta, node} = meta_ast
-      assert Keyword.get(meta, :language) == :python
-      assert Keyword.get(meta, :hint) == :await
-      assert node["_type"] == "Await"
+      assert {:async_operation, meta, [{:function_call, call_meta, []}]} = meta_ast
+      assert Keyword.get(meta, :op_type) == :await
+      assert Keyword.get(call_meta, :name) == "coro"
     end
 
     test "preserves async for loop as language_specific" do

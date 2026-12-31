@@ -1153,10 +1153,8 @@ defmodule Metastatic.Adapters.RubyTest do
     test "transforms yield with arguments" do
       ast = %{"type" => "yield", "children" => [%{"type" => "lvar", "children" => ["x"]}]}
 
-      # 3-tuple format: {:language_specific, [language: :ruby, hint: :yield], original_ast}
-      assert {:ok, {:language_specific, [language: :ruby, hint: :yield], ^ast}, metadata} =
-               ToMeta.transform(ast)
-
+      assert {:ok, {:yield, meta, [{:variable, _, "x"}]}, metadata} = ToMeta.transform(ast)
+      assert Keyword.get(meta, :kind) == :yield
       assert [_] = metadata.args
     end
 
@@ -1259,9 +1257,10 @@ defmodule Metastatic.Adapters.RubyTest do
         "children" => [%{"type" => "send", "children" => [nil, "kw"]}]
       }
 
-      # 3-tuple format: {:language_specific, [language: :ruby, hint: :kwsplat], original_ast}
-      assert {:ok, {:language_specific, [language: :ruby, hint: :kwsplat], _original_ast},
-              metadata} = ToMeta.transform(ast)
+      assert {:ok, {:spread, meta, [{:function_call, [name: "kw"], []}]}, metadata} =
+               ToMeta.transform(ast)
+
+      assert Keyword.get(meta, :kind) == :kwsplat
 
       # The value should be transformed from the send node (variable reference)
       assert {:function_call, [name: "kw"], []} = metadata.value
@@ -1296,7 +1295,7 @@ defmodule Metastatic.Adapters.RubyTest do
       assert Enum.any?(
                elements,
                &match?(
-                 {:language_specific, [language: :ruby, hint: :kwsplat], _},
+                 {:spread, [context: :expression, kind: :kwsplat, language: :ruby], _},
                  &1
                )
              )
@@ -1326,7 +1325,7 @@ defmodule Metastatic.Adapters.RubyTest do
 
       assert Enum.all?(
                elements,
-               &match?({:language_specific, [language: :ruby, hint: :kwsplat], _}, &1)
+               &match?({:spread, [context: :expression, kind: :kwsplat, language: :ruby], _}, &1)
              )
     end
 
@@ -1551,9 +1550,8 @@ defmodule Metastatic.Adapters.RubyTest do
         "children" => [%{"type" => "lvar", "children" => ["args"]}]
       }
 
-      assert {:ok, {:language_specific, [language: :ruby, hint: :splat], ^ast}, metadata} =
-               ToMeta.transform(ast)
-
+      assert {:ok, {:spread, meta, [{:variable, _, "args"}]}, metadata} = ToMeta.transform(ast)
+      assert Keyword.get(meta, :kind) == :splat
       assert {:variable, _, "args"} = metadata.value
     end
 

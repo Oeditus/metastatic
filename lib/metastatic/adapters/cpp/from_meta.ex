@@ -183,18 +183,6 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
     {:ok, literal_source(Keyword.get(meta, :subtype), value)}
   end
 
-  defp render_node({:collection, _meta, elements}, level) when is_list(elements) do
-    rendered =
-      Enum.map(elements, fn el ->
-        case render_inline(el, level) do
-          {:ok, src} -> src
-          _ -> "?"
-        end
-      end)
-
-    {:ok, "{#{Enum.join(rendered, ", ")}}"}
-  end
-
   defp render_node({:variable, _meta, name}, _level) when is_binary(name) do
     {:ok, name}
   end
@@ -408,6 +396,14 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
     end
   end
 
+  defp render_node({:labeled, meta, [body]}, level) do
+    label = Keyword.get(meta, :label, "label")
+
+    with {:ok, body_lines} <- render_body(body, level) do
+      {:ok, ["#{label}:"] ++ body_lines}
+    end
+  end
+
   defp render_node({:block, meta, statements}, level) do
     if Keyword.get(meta, :empty, false) do
       {:ok, ";"}
@@ -485,22 +481,32 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
   end
 
   defp render_node({:match_arm, meta, body}, level) do
-    needs_break = not ends_with_exit?(body)
+    if Keyword.get(meta, :clause_type) == :catch do
+      param = Keyword.get(meta, :pattern)
+      block = List.first(body) || {:block, [], []}
 
-    with {:ok, body_lines} <- render_list(body, level + 1) do
-      break_line = if needs_break, do: [indent("break;")], else: []
+      with {:ok, param_src} <- render_inline(param, level),
+           {:ok, block_lines} <- render_body(block, level + 1) do
+        {:ok, ["catch (#{param_src}) {"] ++ indent(block_lines) ++ ["}"]}
+      end
+    else
+      needs_break = not ends_with_exit?(body)
 
-      case Keyword.get(meta, :pattern) do
-        :_ ->
-          {:ok, ["default:"] ++ indent(body_lines) ++ break_line}
+      with {:ok, body_lines} <- render_list(body, level + 1) do
+        break_line = if needs_break, do: [indent("break;")], else: []
 
-        nil ->
-          {:ok, ["default:"] ++ indent(body_lines) ++ break_line}
+        case Keyword.get(meta, :pattern) do
+          :_ ->
+            {:ok, ["default:"] ++ indent(body_lines) ++ break_line}
 
-        pattern ->
-          with {:ok, pattern_src} <- render_inline(pattern, level) do
-            {:ok, ["case #{pattern_src}:"] ++ indent(body_lines) ++ break_line}
-          end
+          nil ->
+            {:ok, ["default:"] ++ indent(body_lines) ++ break_line}
+
+          pattern ->
+            with {:ok, pattern_src} <- render_inline(pattern, level) do
+              {:ok, ["case #{pattern_src}:"] ++ indent(body_lines) ++ break_line}
+            end
+        end
       end
     end
   end
@@ -511,13 +517,6 @@ defmodule Metastatic.Adapters.Cpp.FromMeta do
     with {:ok, block_lines} <- render_body(block, level + 1),
          {:ok, catch_lines} <- render_catches(catches, level) do
       {:ok, ["try {"] ++ indent(block_lines) ++ ["}"] ++ catch_lines}
-    end
-  end
-
-  defp render_node({:rescue_clause, _meta, [param, block]}, level) do
-    with {:ok, param_src} <- render_inline(param, level),
-         {:ok, block_lines} <- render_body(block, level + 1) do
-      {:ok, ["catch (#{param_src}) {"] ++ indent(block_lines) ++ ["}"]}
     end
   end
 

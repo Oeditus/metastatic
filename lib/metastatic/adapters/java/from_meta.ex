@@ -324,15 +324,24 @@ defmodule Metastatic.Adapters.Java.FromMeta do
   end
 
   defp render_node({:match_arm, meta, [body]}, level) do
-    with {:ok, body_lines} <- render(body, level + 1) do
-      case Keyword.get(meta, :pattern) do
-        nil ->
-          {:ok, ["default:"] ++ indent(body_lines)}
+    if Keyword.get(meta, :clause_type) == :catch do
+      param = Keyword.get(meta, :pattern)
 
-        pattern ->
-          with {:ok, pattern_src} <- render_inline(pattern, level) do
-            {:ok, ["case #{pattern_src}:"] ++ indent(body_lines)}
-          end
+      with {:ok, param_src} <- render_inline(param, level),
+           {:ok, block_lines} <- render(body, level + 1) do
+        {:ok, ["catch (#{param_src}) {"] ++ indent(block_lines) ++ ["}"]}
+      end
+    else
+      with {:ok, body_lines} <- render(body, level + 1) do
+        case Keyword.get(meta, :pattern) do
+          nil ->
+            {:ok, ["default:"] ++ indent(body_lines)}
+
+          pattern ->
+            with {:ok, pattern_src} <- render_inline(pattern, level) do
+              {:ok, ["case #{pattern_src}:"] ++ indent(body_lines)}
+            end
+        end
       end
     end
   end
@@ -365,13 +374,6 @@ defmodule Metastatic.Adapters.Java.FromMeta do
          {:ok, catch_lines} <- render_catches(catches, level),
          {:ok, finally_lines} <- render_finally(finally, level) do
       {:ok, ["try {"] ++ indent(block_lines) ++ ["}"] ++ catch_lines ++ finally_lines}
-    end
-  end
-
-  defp render_node({:rescue_clause, _meta, [param, block]}, level) do
-    with {:ok, param_src} <- render_inline(param, level),
-         {:ok, block_lines} <- render(block, level + 1) do
-      {:ok, ["catch (#{param_src}) {"] ++ indent(block_lines) ++ ["}"]}
     end
   end
 

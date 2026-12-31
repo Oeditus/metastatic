@@ -319,11 +319,16 @@ defmodule Metastatic.Adapters.Dart.ToMeta do
   end
 
   defp abstract("CatchClause", node, [body]) do
-    {:rescue_clause, [exception_name: node["name"]],
-     [{:variable, [scope: :local], node["name"] || "_"}, body]}
+    {:match_arm,
+     [
+       clause_type: :catch,
+       pattern: {:variable, [scope: :local], node["name"] || "_"},
+       exception_name: node["name"]
+     ], [body]}
   end
 
-  defp abstract("CatchClause", _node, children), do: {:rescue_clause, [], children}
+  defp abstract("CatchClause", _node, children),
+    do: {:match_arm, [clause_type: :catch], children}
 
   # ── Expressions ───────────────────────────────────────────────────────
 
@@ -574,13 +579,13 @@ defmodule Metastatic.Adapters.Dart.ToMeta do
     {params, rest}
   end
 
-  # `CatchClause` abstracts to `:rescue_clause`, so that is the tag to split
-  # on. Matching the M1 kind here would leave every catch clause in the
-  # `finally` slot and drop it from the tree.
+  # `CatchClause` abstracts to `:match_arm` with `clause_type: :catch`, so that
+  # is the tag to split on. Matching the M1 kind here would leave every catch
+  # clause in the `finally` slot and drop it from the tree.
   defp split_catches_finally(rest) do
     {catches, finally} =
       Enum.split_with(rest, fn
-        {:rescue_clause, _, _} -> true
+        {:match_arm, meta, _} -> Keyword.get(meta, :clause_type) == :catch
         _ -> false
       end)
 

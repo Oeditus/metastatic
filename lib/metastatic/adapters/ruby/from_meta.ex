@@ -504,6 +504,21 @@ defmodule Metastatic.Adapters.Ruby.FromMeta do
     end
   end
 
+  # Yield - M2.2 Extended Layer
+  def transform({:yield, meta, args}, _metadata) when is_list(meta) and is_list(args) do
+    with {:ok, args_ast} <- transform_list(args) do
+      {:ok, %{"type" => "yield", "children" => args_ast}}
+    end
+  end
+
+  # Spread (*splat / **kwsplat) - M2.2 Extended Layer
+  def transform({:spread, meta, [value]}, metadata) when is_list(meta) do
+    with {:ok, value_ast} <- transform(value, metadata) do
+      node_type = if Keyword.get(meta, :kind) == :kwsplat, do: "kwsplat", else: "splat"
+      {:ok, %{"type" => node_type, "children" => [value_ast]}}
+    end
+  end
+
   # M2.3 Native Layer
   #
   # Most `:language_specific` nodes carry the original M1 node as their

@@ -226,7 +226,7 @@ defmodule Metastatic.Adapters.Agda.ToMeta do
   def transform(%{"type" => "open", "module" => mod_name} = node) do
     {:ok,
      add_location(
-       {:import, [module: mod_name, open: true], []},
+       {:import, [source: mod_name, import_type: :import, open: true, language: :agda], []},
        node
      ), %{}}
   end
@@ -236,7 +236,7 @@ defmodule Metastatic.Adapters.Agda.ToMeta do
 
     {:ok,
      add_location(
-       {:import, [module: mod_name, open: is_open], []},
+       {:import, [source: mod_name, import_type: :import, open: is_open, language: :agda], []},
        node
      ), %{}}
   end
@@ -254,8 +254,7 @@ defmodule Metastatic.Adapters.Agda.ToMeta do
   def transform(%{"type" => "infix_decl", "fixity" => fixity, "names" => names} = node) do
     {:ok,
      add_location(
-       {:language_specific, [construct: :fixity, fixity: fixity, names: names, language: :agda],
-        []},
+       {:fixity, [fixity: fixity, names: names, language: :agda], []},
        node
      ), %{}}
   end

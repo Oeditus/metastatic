@@ -104,8 +104,8 @@ defmodule Metastatic.Adapters.JavaScript.ToMeta do
     else
       with {:ok, transformed_exprs} <- transform_list(exprs) do
         raw_parts = Enum.map(quasis, fn %{"value" => %{"raw" => raw}} -> raw end)
-        meta = [subtype: :template_string, quasis: raw_parts]
-        {:ok, add_location({:literal, meta, transformed_exprs}, node), %{}}
+        meta = [quasis: raw_parts, style: :template_string]
+        {:ok, add_location({:string_interpolation, meta, transformed_exprs}, node), %{}}
       end
     end
   end
@@ -426,7 +426,7 @@ defmodule Metastatic.Adapters.JavaScript.ToMeta do
 
   def transform(%{"type" => "ReturnStatement", "argument" => arg} = node) do
     with {:ok, arg_ast, _} <- if(arg, do: transform(arg), else: {:ok, nil, %{}}) do
-      ast = {:return, [], if(arg_ast, do: [arg_ast], else: [])}
+      ast = {:early_return, [kind: :return], if(arg_ast, do: [arg_ast], else: [])}
       {:ok, add_location(ast, node), %{}}
     end
   end
@@ -573,7 +573,8 @@ defmodule Metastatic.Adapters.JavaScript.ToMeta do
     with {:ok, block_ast, _} <- transform(block),
          {:ok, handler_ast, _} <- if(handler, do: transform(handler), else: {:ok, nil, %{}}),
          {:ok, finalizer_ast, _} <- if(finalizer, do: transform(finalizer), else: {:ok, nil, %{}}) do
-      ast = {:try_catch, [], [block_ast, handler_ast, finalizer_ast]}
+      handlers = if handler_ast, do: [handler_ast], else: []
+      ast = {:exception_handling, [], [block_ast, handlers, finalizer_ast]}
       {:ok, add_location(ast, node), %{}}
     end
   end
@@ -581,7 +582,7 @@ defmodule Metastatic.Adapters.JavaScript.ToMeta do
   def transform(%{"type" => "CatchClause", "param" => param, "body" => body} = node) do
     with {:ok, param_ast, _} <- if(param, do: transform(param), else: {:ok, nil, %{}}),
          {:ok, body_ast, _} <- transform(body) do
-      ast = {:rescue_clause, [], [param_ast, body_ast]}
+      ast = {:match_arm, [clause_type: :catch, pattern: param_ast], [body_ast]}
       {:ok, add_location(ast, node), %{}}
     end
   end

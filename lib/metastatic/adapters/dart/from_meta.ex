@@ -430,33 +430,48 @@ defmodule Metastatic.Adapters.Dart.FromMeta do
     end
   end
 
-  # A `:match_arm` reifies to a `SwitchCase` (statement form) or a
-  # `SwitchExpressionCase` (expression form). The expression form's children
-  # are `[pattern, value]` — a single expression, not a body list.
+  # A `:match_arm` reifies to a `CatchClause` (when `clause_type: :catch`),
+  # a `SwitchCase` (statement form), or a `SwitchExpressionCase` (expression
+  # form). The expression form's children are `[pattern, value]` — a single
+  # expression, not a body list.
   defp reify(:match_arm, meta, body, base) do
     pattern = meta[:pattern]
 
-    if meta[:dart_kind] == "SwitchExpressionCase" do
-      children =
-        case body do
-          [value] -> [convert(pattern), convert(value)]
-          [] -> [convert(pattern)]
-          many -> [convert(pattern) | Enum.map(many, &convert/1)]
-        end
+    cond do
+      meta[:clause_type] == :catch ->
+        name =
+          case pattern do
+            {:variable, _, n} -> n
+            _ -> meta[:exception_name]
+          end
 
-      base |> kind("SwitchExpressionCase") |> Map.put("children", children)
-    else
-      children =
-        if pattern == :_ do
-          Enum.map(body, &convert/1)
-        else
-          [convert(pattern) | Enum.map(body, &convert/1)]
-        end
+        base
+        |> kind("CatchClause")
+        |> Map.put("name", name)
+        |> put_children(body)
 
-      base
-      |> kind("SwitchCase")
-      |> Map.put("value", pattern == :_)
-      |> Map.put("children", children)
+      meta[:dart_kind] == "SwitchExpressionCase" ->
+        children =
+          case body do
+            [value] -> [convert(pattern), convert(value)]
+            [] -> [convert(pattern)]
+            many -> [convert(pattern) | Enum.map(many, &convert/1)]
+          end
+
+        base |> kind("SwitchExpressionCase") |> Map.put("children", children)
+
+      true ->
+        children =
+          if pattern == :_ do
+            Enum.map(body, &convert/1)
+          else
+            [convert(pattern) | Enum.map(body, &convert/1)]
+          end
+
+        base
+        |> kind("SwitchCase")
+        |> Map.put("value", pattern == :_)
+        |> Map.put("children", children)
     end
   end
 
@@ -466,19 +481,6 @@ defmodule Metastatic.Adapters.Dart.FromMeta do
         Enum.map(catches, &convert/1) ++ if(finally, do: [convert(finally)], else: [])
 
     base |> kind("TryStatement") |> Map.put("children", children)
-  end
-
-  defp reify(:rescue_clause, meta, [binding, body], base) do
-    name =
-      case binding do
-        {:variable, _, n} -> n
-        _ -> meta[:exception_name]
-      end
-
-    base
-    |> kind("CatchClause")
-    |> Map.put("name", name)
-    |> put_children([body])
   end
 
   defp reify(:language_specific, meta, children, base) when is_list(children) do

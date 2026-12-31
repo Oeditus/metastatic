@@ -378,7 +378,8 @@ defmodule Metastatic.Adapters.DartTest do
 
       assert {:ok, {:exception_handling, _, [body, catches, nil]}, _} = ToMeta.transform(ast)
       assert {:block, _, []} = body
-      assert [{:rescue_clause, _, _}] = catches
+      assert [{:match_arm, meta, _}] = catches
+      assert Keyword.get(meta, :clause_type) == :catch
     end
   end
 

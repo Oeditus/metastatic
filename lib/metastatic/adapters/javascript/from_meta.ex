@@ -101,25 +101,21 @@ defmodule Metastatic.Adapters.JavaScript.FromMeta do
   # A template literal with interpolations: `quasis` holds the literal
   # fragments (n + 1 of them for n expressions) and the children are the
   # expressions.
-  defp to_babel({:literal, meta, exprs}) when is_list(exprs) do
-    if meta[:subtype] == :template_string do
-      with {:ok, exprs_b} <- to_babel_list(exprs) do
-        quasis = meta[:quasis] || []
+  defp to_babel({:string_interpolation, meta, exprs}) when is_list(exprs) do
+    with {:ok, exprs_b} <- to_babel_list(exprs) do
+      quasis = meta[:quasis] || []
 
-        quasi_nodes =
-          quasis
-          |> pad_quasis(length(exprs) + 1)
-          |> Enum.map(fn raw -> template_element(raw) end)
+      quasi_nodes =
+        quasis
+        |> pad_quasis(length(exprs) + 1)
+        |> Enum.map(fn raw -> template_element(raw) end)
 
-        {:ok,
-         %{
-           "type" => "TemplateLiteral",
-           "quasis" => quasi_nodes,
-           "expressions" => exprs_b
-         }}
-      end
-    else
-      {:error, "Unsupported list-valued literal: #{inspect(meta[:subtype])}"}
+      {:ok,
+       %{
+         "type" => "TemplateLiteral",
+         "quasis" => quasi_nodes,
+         "expressions" => exprs_b
+       }}
     end
   end
 
@@ -367,20 +363,23 @@ defmodule Metastatic.Adapters.JavaScript.FromMeta do
   end
 
   # Returns & Breaks
-  defp to_babel({:return, _meta, []}) do
-    {:ok, %{"type" => "ReturnStatement", "argument" => nil}}
-  end
+  defp to_babel({:early_return, meta, children}) do
+    case Keyword.get(meta, :kind, :return) do
+      :break ->
+        {:ok, %{"type" => "BreakStatement"}}
 
-  defp to_babel({:return, _meta, [arg | _]}) do
-    with {:ok, arg_babel} <- to_babel(arg),
-         do: {:ok, %{"type" => "ReturnStatement", "argument" => arg_babel}}
-  end
+      :continue ->
+        {:ok, %{"type" => "ContinueStatement"}}
 
-  defp to_babel({:early_return, meta, _}) do
-    case meta[:kind] do
-      :break -> {:ok, %{"type" => "BreakStatement"}}
-      :continue -> {:ok, %{"type" => "ContinueStatement"}}
-      _ -> {:ok, %{"type" => "ReturnStatement", "argument" => nil}}
+      _ ->
+        case children do
+          [] ->
+            {:ok, %{"type" => "ReturnStatement", "argument" => nil}}
+
+          [arg | _] ->
+            with {:ok, arg_babel} <- to_babel(arg),
+                 do: {:ok, %{"type" => "ReturnStatement", "argument" => arg_babel}}
+        end
     end
   end
 
@@ -476,7 +475,13 @@ defmodule Metastatic.Adapters.JavaScript.FromMeta do
   end
 
   # Exceptions
-  defp to_babel({:try_catch, _meta, [block, handler, finalizer]}) do
+  defp to_babel({:exception_handling, _meta, [block, handlers, finalizer]}) do
+    handler =
+      case handlers do
+        [h | _] -> h
+        _ -> nil
+      end
+
     with {:ok, block_b} <- to_babel_body(block),
          {:ok, handler_b} <- if(handler, do: to_babel(handler), else: {:ok, nil}),
          {:ok, finalizer_b} <- if(finalizer, do: to_babel_body(finalizer), else: {:ok, nil}) do
@@ -490,7 +495,9 @@ defmodule Metastatic.Adapters.JavaScript.FromMeta do
     end
   end
 
-  defp to_babel({:rescue_clause, _meta, [param, body]}) do
+  defp to_babel({:match_arm, meta, [body]}) do
+    param = Keyword.get(meta, :pattern)
+
     with {:ok, param_b} <- if(param, do: to_babel(param), else: {:ok, nil}),
          {:ok, body_b} <- to_babel_body(body) do
       {:ok,
@@ -579,27 +586,6 @@ defmodule Metastatic.Adapters.JavaScript.FromMeta do
         {:ok, %{"type" => "ObjectPattern", "properties" => babel_elements}}
       else
         {:ok, %{"type" => "ObjectExpression", "properties" => babel_elements}}
-      end
-    end
-  end
-
-  defp to_babel({:collection, meta, elements}) do
-    pattern? = meta[:pattern] == true
-    map? = meta[:subtype] == :map
-
-    with {:ok, babel_elements} <- to_babel_list(elements) do
-      cond do
-        pattern? and map? ->
-          {:ok, %{"type" => "ObjectPattern", "properties" => babel_elements}}
-
-        pattern? ->
-          {:ok, %{"type" => "ArrayPattern", "elements" => babel_elements}}
-
-        map? ->
-          {:ok, %{"type" => "ObjectExpression", "properties" => babel_elements}}
-
-        true ->
-          {:ok, %{"type" => "ArrayExpression", "elements" => babel_elements}}
       end
     end
   end

@@ -860,11 +860,11 @@ defmodule Metastatic.Adapters.Ruby.ToMeta do
     end
   end
 
-  # Yield with arguments
+  # Yield with arguments - M2.2 Extended Layer
   def transform(%{"type" => "yield", "children" => args} = ast) do
     with {:ok, args_meta} <- transform_list(args) do
       metadata = %{args: args_meta}
-      {:ok, {:language_specific, [language: :ruby, hint: :yield], ast}, metadata}
+      {:ok, add_location({:yield, [kind: :yield, language: :ruby], args_meta}, ast), metadata}
     end
   end
 
@@ -999,10 +999,14 @@ defmodule Metastatic.Adapters.Ruby.ToMeta do
     end
   end
 
-  # Splat operator (*args)
+  # Splat operator (*args) - M2.2 Extended Layer (:spread)
   def transform(%{"type" => "splat", "children" => [value]} = ast) do
     with {:ok, value_meta, _} <- transform(value) do
-      {:ok, {:language_specific, [language: :ruby, hint: :splat], ast}, %{value: value_meta}}
+      {:ok,
+       add_location(
+         {:spread, [context: :expression, kind: :splat, language: :ruby], [value_meta]},
+         ast
+       ), %{value: value_meta}}
     end
   end
 
@@ -1013,10 +1017,14 @@ defmodule Metastatic.Adapters.Ruby.ToMeta do
     end
   end
 
-  # Keyword splat operator (**kw)
+  # Keyword splat operator (**kw) - M2.2 Extended Layer (:spread)
   def transform(%{"type" => "kwsplat", "children" => [value]} = ast) do
     with {:ok, value_meta, _} <- transform(value) do
-      {:ok, {:language_specific, [language: :ruby, hint: :kwsplat], ast}, %{value: value_meta}}
+      {:ok,
+       add_location(
+         {:spread, [context: :expression, kind: :kwsplat, language: :ruby], [value_meta]},
+         ast
+       ), %{value: value_meta}}
     end
   end
 
@@ -1115,7 +1123,7 @@ defmodule Metastatic.Adapters.Ruby.ToMeta do
   # and crashed JSON encoding on the way back out.
   defp transform_hash_pair(%{"type" => "kwsplat", "children" => [value]}) do
     with {:ok, value_meta, _} <- transform(value) do
-      {:ok, {:language_specific, [language: :ruby, hint: :kwsplat], [value_meta]}}
+      {:ok, {:spread, [context: :expression, kind: :kwsplat, language: :ruby], [value_meta]}}
     end
   end
 

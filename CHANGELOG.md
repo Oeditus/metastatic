@@ -1,3 +1,28 @@
+## v0.48.3
+
+### Changed — MetaAST consolidation & adapter alignment
+
+- **Merged redundant M2 node types** into canonical types with metadata in
+  `Metastatic.AST` and language adapters, bringing the canonical MetaAST to 52
+  node types (20 Core, 17 Extended, 14 Structural, 1 Native):
+  - `:collection` → `:list` with `collection_kind: :init_list` (C++, JS).
+  - `:return` → `:early_return` with `kind: :return` (JS).
+  - `:try_catch` → `:exception_handling` (JS).
+  - `:rescue_clause` → `:match_arm` with `clause_type: :catch` (C++, Dart, Java, JS).
+  - JS `:literal` (`subtype: :template_string`) → `:string_interpolation` with
+    `style: :template_string` and `quasis:`.
+- **Promoted `:language_specific` constructs** into existing canonical M2 types:
+  - Agda `infix_decl` → `:fixity`, and normalized Agda `:import` from `module:`
+    to `source:`.
+  - C++ `LabelStmt` → `:labeled`.
+  - Python `Await` → `:async_operation` (`op_type: :await`).
+  - Ruby `yield` → `:yield`; `splat` and `kwsplat` (standalone and in hashes) →
+    `:spread`.
+- **Typespec & validator alignment** in `Metastatic.AST`: added `:wildcard` to
+  `core_type()`, `:impl` and `:union` to `container_type()`, generalized
+  `:yield` for multi-argument yields, and generalized `:fixity` for both Cure
+  and Agda forms.
+
 ## v0.48.2
 
 ### Fixed — Dart adapter

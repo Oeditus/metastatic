@@ -601,6 +601,19 @@ defmodule Metastatic.Adapters.Python.FromMeta do
     end
   end
 
+  # Async operations (await) - M2.2 Extended Layer
+  def transform({:async_operation, meta, [value]}, metadata) when is_list(meta) do
+    case Keyword.get(meta, :op_type) do
+      :await ->
+        with {:ok, value_py} <- transform(value, metadata) do
+          {:ok, %{"_type" => "Await", "value" => value_py}}
+        end
+
+      other ->
+        {:error, "Unsupported async_operation op_type for Python: #{inspect(other)}"}
+    end
+  end
+
   # Generators (yield / yield from) - M2.2 Extended Layer
   def transform({:yield, meta, children}, metadata) when is_list(meta) and is_list(children) do
     case {Keyword.get(meta, :kind, :yield), children} do

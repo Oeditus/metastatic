@@ -406,9 +406,13 @@ defmodule Metastatic.Adapters.Cpp.ToMeta do
     name = Map.get(node, "name", "")
 
     with {:ok, children} <- transform_children(node) do
-      {:ok,
-       {:language_specific, [language: :cpp, hint: :label, name: name] ++ location(node),
-        children}}
+      body =
+        case children do
+          [single] -> single
+          many -> {:block, [], many}
+        end
+
+      {:ok, {:labeled, [label: name] ++ location(node), [body]}}
     end
   end
 
@@ -632,7 +636,7 @@ defmodule Metastatic.Adapters.Cpp.ToMeta do
           [] -> {{:wildcard, [], nil}, {:block, [], []}}
         end
 
-      {:ok, {:rescue_clause, location(node), [param, block]}}
+      {:ok, {:match_arm, [clause_type: :catch, pattern: param] ++ location(node), [block]}}
     end
   end
 
@@ -849,7 +853,7 @@ defmodule Metastatic.Adapters.Cpp.ToMeta do
 
   defp transform_node(%{"kind" => "InitListExpr"} = node) do
     with {:ok, children} <- transform_children(node) do
-      {:ok, {:collection, [subtype: :list, language: :cpp] ++ location(node), children}}
+      {:ok, {:list, [collection_kind: :init_list, language: :cpp] ++ location(node), children}}
     end
   end
 

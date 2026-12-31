@@ -296,7 +296,7 @@ defmodule Metastatic.Adapters.AgdaTest do
     test "transforms import directives" do
       ast = %{"type" => "import", "module" => "Data.Nat", "open" => true}
       assert {:ok, {:import, meta, []}, %{}} = ToMeta.transform(ast)
-      assert Keyword.get(meta, :module) == "Data.Nat"
+      assert Keyword.get(meta, :source) == "Data.Nat"
       assert Keyword.get(meta, :open) == true
     end
 

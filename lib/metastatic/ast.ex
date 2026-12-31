@@ -284,14 +284,12 @@ defmodule Metastatic.AST do
           | :list
           | :map
           | :pair
-          | :collection
           | :tuple
           | :binary_op
           | :unary_op
           | :function_call
           | :conditional
           | :early_return
-          | :return
           | :throw
           | :block
           | :assignment
@@ -300,6 +298,7 @@ defmodule Metastatic.AST do
           | :string_interpolation
           | :bin_segment
           | :comment
+          | :wildcard
 
   @typedoc """
   Node type atoms for M2.2 Extended Layer - common patterns.
@@ -311,8 +310,6 @@ defmodule Metastatic.AST do
           | :pattern_match
           | :match_arm
           | :exception_handling
-          | :try_catch
-          | :rescue_clause
           | :export
           | :async_operation
           | :yield
@@ -384,7 +381,6 @@ defmodule Metastatic.AST do
           | :regex
           | :char
           | :bytes
-          | :template_string
 
   @typedoc """
   Category for binary/unary operators.
@@ -427,8 +423,10 @@ defmodule Metastatic.AST do
           | :interface
           | :trait
           | :protocol
+          | :impl
           | :enum
           | :struct
+          | :union
           | :proof
           | :fsm
           | :actor
@@ -532,14 +530,12 @@ defmodule Metastatic.AST do
     :list,
     :map,
     :pair,
-    :collection,
     :tuple,
     :binary_op,
     :unary_op,
     :function_call,
     :conditional,
     :early_return,
-    :return,
     :throw,
     :block,
     :assignment,
@@ -559,8 +555,6 @@ defmodule Metastatic.AST do
     :pattern_match,
     :match_arm,
     :exception_handling,
-    :try_catch,
-    :rescue_clause,
     :export,
     :async_operation,
     :yield,
@@ -604,8 +598,7 @@ defmodule Metastatic.AST do
     :symbol,
     :regex,
     :char,
-    :bytes,
-    :template_string
+    :bytes
   ]
 
   @operator_categories [:arithmetic, :comparison, :boolean, :bitwise, :range, :string, :update]
@@ -617,8 +610,10 @@ defmodule Metastatic.AST do
     :interface,
     :trait,
     :protocol,
+    :impl,
     :enum,
     :struct,
+    :union,
     :proof,
     :fsm,
     :actor,
@@ -1089,20 +1084,6 @@ defmodule Metastatic.AST do
     is_list(elements) and Enum.all?(elements, &conforms?/1)
   end
 
-  # Collection: a list or map literal, optionally a destructuring *pattern*.
-  #
-  # `:collection` is the M2.1 form the JavaScript adapter emits for array and
-  # object literals; `:list`/`:map` remain valid alternatives. `:pattern: true`
-  # marks a binding pattern (`const {a} = o`), which reifies differently from
-  # a literal even though the shape is identical.
-  defp valid_node?(:collection, meta, elements) do
-    subtype = Keyword.get(meta, :subtype)
-    pattern = Keyword.get(meta, :pattern, false)
-
-    subtype in [:list, :map] and is_boolean(pattern) and is_list(elements) and
-      Enum.all?(elements, &conforms?/1)
-  end
-
   defp valid_node?(:map, _meta, pairs) do
     is_list(pairs) and Enum.all?(pairs, &conforms?/1)
   end
@@ -1317,30 +1298,7 @@ defmodule Metastatic.AST do
       (is_nil(finally) or conforms?(finally))
   end
 
-  # `:return` -- an explicit return statement, distinct from `:early_return`
-  # (which models an early exit from the middle of a block). The value is
-  # optional: `return;` is valid in JavaScript.
-  defp valid_node?(:return, _meta, []), do: true
-  defp valid_node?(:return, _meta, [value]), do: is_nil(value) or conforms?(value)
-  defp valid_node?(:return, _meta, _), do: false
-
-  # `:try_catch` -- try / handler / finalizer, each optional except the try
-  # block. JavaScript spells `catch {}` with a nil binding, so the handler may
-  # be a `:rescue_clause` or `nil`.
-  defp valid_node?(:try_catch, _meta, [try_block, handler, finalizer]) do
-    conforms?(try_block) and
-      (is_nil(handler) or conforms?(handler)) and
-      (is_nil(finalizer) or conforms?(finalizer))
-  end
-
-  defp valid_node?(:try_catch, _meta, _), do: false
-
-  # `:rescue_clause` -- the exception binding and the handler body.
-  defp valid_node?(:rescue_clause, _meta, [binding, body]) do
-    (is_nil(binding) or conforms?(binding)) and conforms?(body)
-  end
-
-  defp valid_node?(:rescue_clause, _meta, _), do: false
+  defp valid_node?(:exception_handling, _meta, _), do: false
 
   # `:export` -- an ES module export. `:export_type` is `:named` or `:default`;
   # the children are the exported declarations (possibly empty for a re-export).
@@ -1348,8 +1306,6 @@ defmodule Metastatic.AST do
     export_type = Keyword.get(meta, :export_type, :named)
     export_type in [:named, :default] and is_list(children) and Enum.all?(children, &conforms?/1)
   end
-
-  defp valid_node?(:exception_handling, _meta, _), do: false
 
   defp valid_node?(:async_operation, meta, [operation]) do
     op_type = Keyword.get(meta, :op_type)
@@ -1359,11 +1315,14 @@ defmodule Metastatic.AST do
   defp valid_node?(:async_operation, _meta, _), do: false
 
   # Yield: {:yield, [kind: :yield], [value]} or {:yield, [kind: :yield_from], [iterable]}
-  defp valid_node?(:yield, _meta, [value]) do
-    is_nil(value) or conforms?(value)
+  # Ruby's `yield(a, b)` may carry multiple arguments.
+  defp valid_node?(:yield, _meta, values) when is_list(values) do
+    Enum.all?(values, fn
+      nil -> true
+      value -> conforms?(value)
+    end)
   end
 
-  defp valid_node?(:yield, _meta, []), do: true
   defp valid_node?(:yield, _meta, _), do: false
 
   # Comprehension: body + generators/filters
@@ -1567,10 +1526,20 @@ defmodule Metastatic.AST do
   defp valid_node?(:precedencegroup, _meta, _), do: false
 
   # Fixity declaration: {:fixity, meta, []}
+  # Accepts Cure's [operator: op, group: grp] or Agda's [fixity: spec, names: list].
   defp valid_node?(:fixity, meta, []) do
     operator = Keyword.get(meta, :operator)
     group = Keyword.get(meta, :group)
-    (is_binary(operator) or is_atom(operator)) and (is_atom(group) or is_binary(group))
+    fixity = Keyword.get(meta, :fixity)
+    names = Keyword.get(meta, :names)
+
+    cure_fixity? =
+      not is_nil(operator) and (is_binary(operator) or is_atom(operator)) and
+        not is_nil(group) and (is_atom(group) or is_binary(group))
+
+    agda_fixity? = is_binary(fixity) and is_list(names)
+
+    cure_fixity? or agda_fixity?
   end
 
   defp valid_node?(:fixity, _meta, _), do: false
@@ -1637,13 +1606,6 @@ defmodule Metastatic.AST do
   defp valid_literal_value?(:symbol, value), do: is_atom(value)
   defp valid_literal_value?(:regex, _value), do: true
   defp valid_literal_value?(:char, value), do: is_binary(value) or is_integer(value)
-
-  # A template string with interpolations (`a${x}b`). The value is the list of
-  # interpolated expressions; the literal fragments live in `:quasis`
-  # metadata, so the node stays composite and its expressions are traversable.
-  defp valid_literal_value?(:template_string, value) do
-    is_list(value) and Enum.all?(value, &conforms?/1)
-  end
 
   # `:bytes` accepts two shapes (Cure v0.20.0+):
   #   * a raw `binary()` -- the legacy payload for languages that do not

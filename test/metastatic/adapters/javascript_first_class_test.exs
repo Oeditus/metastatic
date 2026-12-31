@@ -272,19 +272,19 @@ defmodule Metastatic.Adapters.JavaScriptFirstClassTest do
     test "an interpolated template keeps its expressions traversable" do
       ast = assert_first_class("const s = `hi ${name}!`;")
 
-      assert [{:literal, meta, [{:variable, _, "name"}]}] =
+      assert [{:string_interpolation, meta, [{:variable, _, "name"}]}] =
                ast
                |> AST.prewalker()
-               |> Enum.filter(&match?({:literal, _, _}, &1))
+               |> Enum.filter(&match?({:string_interpolation, _, _}, &1))
 
-      assert Keyword.get(meta, :subtype) == :template_string
+      assert Keyword.get(meta, :style) == :template_string
       assert Keyword.get(meta, :quasis) == ["hi ", "!"]
     end
 
     test "a tagged template becomes a call carrying the template" do
       ast = assert_first_class("tag`hi ${x}`;")
 
-      assert [{:function_call, meta, [_, {:literal, _, _}]}] =
+      assert [{:function_call, meta, [_, {:string_interpolation, _, _}]}] =
                ast
                |> AST.prewalker()
                |> Enum.filter(&match?({:function_call, _, _}, &1))

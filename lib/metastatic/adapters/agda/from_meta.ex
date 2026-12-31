@@ -186,7 +186,7 @@ defmodule Metastatic.Adapters.Agda.FromMeta do
 
   # Imports
   def transform({:import, meta, _}, _metadata) when is_list(meta) do
-    mod = Keyword.get(meta, :module, "")
+    mod = Keyword.get(meta, :source) || Keyword.get(meta, :module, "")
     open = Keyword.get(meta, :open, false)
 
     {:ok,
@@ -195,6 +195,13 @@ defmodule Metastatic.Adapters.Agda.FromMeta do
        "module" => mod,
        "open" => open
      }}
+  end
+
+  # Fixity declarations
+  def transform({:fixity, meta, _}, _metadata) when is_list(meta) do
+    fixity = Keyword.get(meta, :fixity, "infix 20")
+    names = Keyword.get(meta, :names, [])
+    {:ok, %{"type" => "infix_decl", "fixity" => fixity, "names" => names}}
   end
 
   # Language-specific nodes

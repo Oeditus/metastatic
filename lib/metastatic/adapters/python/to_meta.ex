@@ -692,9 +692,11 @@ defmodule Metastatic.Adapters.Python.ToMeta do
     end
   end
 
-  # Await expressions
-  def transform(%{"_type" => "Await"} = node) do
-    {:ok, {:language_specific, [language: :python, hint: :await], node}, %{}}
+  # Await expressions - M2.2 Extended Layer (:async_operation)
+  def transform(%{"_type" => "Await", "value" => value} = node) do
+    with {:ok, value_meta, _} <- transform(value) do
+      {:ok, add_location({:async_operation, [op_type: :await], [value_meta]}, node), %{}}
+    end
   end
 
   # Async for loops

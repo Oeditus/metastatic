@@ -289,7 +289,8 @@ defmodule Metastatic.Adapters.Java.ToMeta do
   def transform(%{"kind" => "CATCH"} = node) do
     with {:ok, param_ast, _} <- transform(Map.get(node, "param")),
          {:ok, block_ast, _} <- transform(Map.get(node, "block")) do
-      {:ok, add_location({:rescue_clause, [], [param_ast, block_ast]}, node), %{}}
+      {:ok, add_location({:match_arm, [clause_type: :catch, pattern: param_ast], [block_ast]}, node),
+       %{}}
     end
   end
 

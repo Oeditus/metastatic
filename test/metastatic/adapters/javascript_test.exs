@@ -97,7 +97,7 @@ defmodule Metastatic.Adapters.JavaScriptTest do
       assert body ==
                {:block, [],
                 [
-                  {:return, [],
+                  {:early_return, [kind: :return],
                    [
                      {:binary_op, [category: :arithmetic, operator: :+],
                       [{:variable, [scope: :local], "a"}, {:variable, [scope: :local], "b"}]}
