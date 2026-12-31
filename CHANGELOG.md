@@ -1,3 +1,13 @@
+## v0.48.2
+
+### Fixed — Dart adapter
+
+- **Dart parser bridge (`priv/parsers/dart/`)** — fix infinite recursion (stack
+  overflow) in `ToJson` on cascaded index expressions (`..[i]`, `..[i] = v`)
+  where `IndexExpression.target` is `null`, and update `FromJson` so single-child
+  cascaded index expressions round-trip cleanly without printing a missing
+  target.
+
 ## v0.48.1
 
 ### Fixed — Cure adapter
