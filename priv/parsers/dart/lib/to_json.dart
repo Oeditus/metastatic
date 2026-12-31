@@ -1016,14 +1016,16 @@ class ToJson {
         return Node('SuperExpression', span: span(expression));
 
       case IndexExpression():
+        final target = expression.target;
         return Node(
           'IndexExpression',
           span: span(expression),
           children: [
-            expression_(expression.target ?? expression),
+            if (target != null) expression_(target),
             expression_(expression.index),
           ],
           extra: {
+            if (target != null) 'has_target': true,
             if (expression.isNullAware) 'null_aware': true,
             if (expression.isCascaded) 'cascaded': true,
           },

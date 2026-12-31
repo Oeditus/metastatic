@@ -498,7 +498,10 @@ defmodule Metastatic.Adapters.DartTest do
       "3.14",
       "true",
       "false",
-      "null"
+      "null",
+      "list[0]",
+      "list?[0]",
+      "list..[0] = 1..[1] = 2"
     ]
 
     for {source, index} <- Enum.with_index(@expressions) do

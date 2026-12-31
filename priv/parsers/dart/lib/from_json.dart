@@ -1053,9 +1053,13 @@ class FromJson {
   }
 
   void _emitIndexExpression(Node node) {
-    _emitChild(node, 0);
+    final cascaded = node.extra['cascaded'] == true;
+    final hasTarget = node.children.length >= 2;
+    if (!cascaded && hasTarget) {
+      _emitChild(node, 0);
+    }
     _write(node.extra['null_aware'] == true ? '?[' : '[');
-    _emitChild(node, 1);
+    _emitChild(node, hasTarget ? 1 : 0);
     _write(']');
   }
 
